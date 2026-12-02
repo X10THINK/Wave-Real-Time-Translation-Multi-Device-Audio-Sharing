@@ -1,0 +1,38 @@
+{
+  "baseline": "WAVE 6.3.1+12",
+  "changed_source_files": [
+    "lib/core/theme/wave_theme.dart",
+    "lib/core/ui/wave_widgets.dart",
+    "lib/features/audio/presentation/audio_dashboard_screen.dart",
+    "lib/features/audio/presentation/audio_live_screens.dart",
+    "lib/features/home/presentation/home_screen.dart",
+    "lib/features/intro/presentation/intro_screens.dart",
+    "lib/features/session_flow/presentation/live_network_widgets.dart",
+    "lib/features/settings/presentation/settings_screen.dart",
+    "lib/features/translation/presentation/translation_screens.dart"
+  ],
+  "added_source_files": [
+    "UI_DESIGN_LOCK_IMPLEMENTATION.md",
+    "UI_PATCH_VALIDATION.json",
+    "lib/core/theme/wave_design_tokens.dart",
+    "lib/core/theme/wave_legacy_intro_theme.dart",
+    "lib/core/ui/wave_legacy_intro_widgets.dart",
+    "test/wave_ui_skin_test.dart"
+  ],
+  "protected_critical_files_unchanged": {
+    "lib/core/navigation/main_shell.dart": true,
+    "lib/state/wave_controller.dart": true,
+    "lib/features/session_flow/flow_coordinator.dart": true,
+    "lib/domain/models/wave_session.dart": true,
+    "lib/core/native/wave_native.dart": true,
+    "pubspec.yaml": true,
+    "lib/app.dart": true
+  },
+  "non_ui_logic_modified": [],
+  "original_files_missing": [],
+  "static_delimiter_check": "PASS",
+  "static_delimiter_failures": [],
+  "bottom_navigation_original_code_preserved": true,
+  "flutter_sdk_available": false,
+  "flutter_analyze_test_apk_not_run": true
+}
