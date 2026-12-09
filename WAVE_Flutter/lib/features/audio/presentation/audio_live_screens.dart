@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../../core/native/wave_native.dart';
 import '../../../core/media/wave_media_playback.dart';
-import 'theater_setup_screen.dart';
 import '../../../core/theme/wave_theme.dart';
 import '../../../core/ui/wave_widgets.dart';
 import '../../../domain/models/wave_session.dart';
@@ -82,104 +81,60 @@ class _LiveAudioHostScreenState extends State<LiveAudioHostScreen> {
     final native = WaveNative.instance;
     return WavePage(
       title: 'Live Audio • Host',
-      subtitle: 'Real Android audio sharing session',
+      trailing: IconButton(
+        tooltip: 'Show room QR invite',
+        icon: const Icon(Icons.qr_code_2_rounded),
+        onPressed: () => showModalBottomSheet<void>(
+          context: context, showDragHandle: true,
+          backgroundColor: const Color(0xFFEAFEFF),
+          builder: (_) => SafeArea(child: SingleChildScrollView(
+            padding: const EdgeInsets.all(16), child: HostInviteCard(session: s))),
+        ),
+      ),
       children: [
-        WaveGlassCard(
-          colors: const [Color(0xFFFFFFFF), Color(0xFFE0F9F5)],
-          child: Column(
-            children: [
-              const Icon(
-                Icons.sensors_rounded,
-                color: WaveColors.deepTeal,
-                size: 60,
-              ),
+        AnimatedBuilder(
+          animation: native,
+          builder: (context, _) => WaveGlassCard(
+            colors: const [Color(0xFF8AE9F3), Color(0xFF0EC9C2)],
+            child: Column(children: [
+              Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+                Column(children: [
+                  const Icon(Icons.group_rounded, color: WaveColors.deepTeal),
+                  Text('Peers: ${native.connected}'),
+                ]),
+                const Icon(Icons.sensors_rounded, color: WaveColors.deepTeal, size: 52),
+                Column(children: [
+                  const Icon(Icons.wifi_rounded, color: WaveColors.deepTeal),
+                  Text(s.method.label),
+                ]),
+              ]),
               const SizedBox(height: 8),
-              Text(
-                s.name,
-                style: const TextStyle(
-                  color: WaveColors.ink,
-                  fontSize: 20,
-                  fontWeight: FontWeight.w900,
-                ),
-              ),
-              Text(
-                'Room: ${s.id}',
-                style: const TextStyle(color: WaveColors.muted),
-              ),
-            ],
+              Text(s.name, textAlign: TextAlign.center,
+                style: const TextStyle(fontSize: 20, color: WaveColors.ink,
+                  fontWeight: FontWeight.w900)),
+              Text('Room: ${s.id}', style: const TextStyle(color: WaveColors.muted)),
+            ]),
           ),
         ),
         const SizedBox(height: 14),
         AnimatedBuilder(
           animation: native,
-          builder:
-              (context, _) => WaveGlassCard(
-                child: Row(
-                  children: [
-                    const WaveMetric(
-                      label: 'Role',
-                      value: 'Host',
-                      icon: Icons.person_rounded,
-                    ),
-                    WaveMetric(
-                      label: 'Method',
-                      value: s.method.label,
-                      icon: Icons.wifi_rounded,
-                    ),
-                    WaveMetric(
-                      label: 'Peers',
-                      value: '${native.connected}',
-                      icon: Icons.group_rounded,
-                    ),
-                  ],
-                ),
-              ),
-        ),
-        const SizedBox(height: 14),
-        AnimatedBuilder(
-          animation: native,
           builder: (context, _) {
-            final source = native.captureSource;
-            final playable = source == 'internalMedia' || source == 'deviceAudio';
-            final paused = native.state['hostStreamPaused'] == true;
-            return WaveGlassCard(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const WaveLabel('Host Playback Controls'),
-                  const SizedBox(height: 6),
-                  Text(
-                    !playable ? 'Select a source below to begin sharing' :
-                    paused ? 'Room audio paused · connection stays active' :
-                    'Room audio ready / sharing',
-                    style: const TextStyle(color: WaveColors.muted),
-                  ),
-                  const SizedBox(height: 12),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: OutlinedButton.icon(
-                          onPressed: playable && !playbackBusy ? () => setRoomPlaying(false) : null,
-                          icon: const Icon(Icons.pause_rounded),
-                          label: const Text('Pause All'),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: FilledButton.icon(
-                          onPressed: playable && !playbackBusy ? () => setRoomPlaying(true) : null,
-                          icon: const Icon(Icons.play_arrow_rounded),
-                          label: const Text('Resume All'),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 4),
-                  const Text('For one listener, open Participants & Controls below.',
-                    style: TextStyle(color: WaveColors.muted, fontSize: 12)),
-                ],
-              ),
-            );
+            final playable = native.captureSource == 'internalMedia' ||
+                native.captureSource == 'deviceAudio';
+            return Row(children: [
+              Expanded(child: OutlinedButton.icon(
+                onPressed: playable && !playbackBusy
+                    ? () => setRoomPlaying(false) : null,
+                icon: const Icon(Icons.pause_rounded),
+                label: const Text('Pause Audio'))),
+              const SizedBox(width: 10),
+              Expanded(child: FilledButton.icon(
+                onPressed: playable && !playbackBusy
+                    ? () => setRoomPlaying(true) : null,
+                icon: const Icon(Icons.play_arrow_rounded),
+                label: const Text('Resume Audio'))),
+            ]);
           },
         ),
         const SizedBox(height: 14),
@@ -242,43 +197,9 @@ class _LiveAudioHostScreenState extends State<LiveAudioHostScreen> {
           ),
         ),
         const SizedBox(height: 12),
-        const SizedBox(height: 12),
-        WaveOptionTile(
-          title: 'Theater Speaker Placement',
-          subtitle:
-              'Assign front/surround positions (multichannel engine not yet enabled)',
-          icon: Icons.speaker_group_rounded,
-          onTap:
-              () => Navigator.push(
-                context,
-                MaterialPageRoute<void>(
-                  builder: (_) => const WaveTheaterSetupScreen(),
-                ),
-              ),
-        ),
-        const LiveNetworkPanel(showApproval: true),
+        const LiveNetworkPanel(showApproval: true, showConnectedDevices: false),
         if (error != null) WaveNote('Capture error: $error'),
         const SizedBox(height: 12),
-        WaveOptionTile(
-          title: 'Invite / QR Code',
-          subtitle: 'Share this existing session without restarting',
-          icon: Icons.qr_code_2_rounded,
-          onTap:
-              () => showModalBottomSheet<void>(
-                context: context,
-                showDragHandle: true,
-                isScrollControlled: true,
-                backgroundColor: const Color(0xFFEAFEFF),
-                builder:
-                    (_) => SafeArea(
-                      child: ListView(
-                        shrinkWrap: true,
-                        padding: const EdgeInsets.all(16),
-                        children: [HostInviteCard(session: s)],
-                      ),
-                    ),
-              ),
-        ),
         WaveOptionTile(
           title: 'Participants & Controls',
           subtitle: 'Manage listeners, individual playback and join requests',
@@ -292,9 +213,6 @@ class _LiveAudioHostScreenState extends State<LiveAudioHostScreen> {
           onTap: widget.onDetails,
         ),
         const SizedBox(height: 14),
-        const WaveNote(
-          'Music and movies share audio automatically when playing. Only the Host sees the video.',
-        ),
         const SizedBox(height: 12),
         WavePrimaryButton(
           title: 'Stop Shared Playback (Keep Room)',
@@ -381,10 +299,10 @@ class _LiveAudioReceiverScreenState extends State<LiveAudioReceiverScreen> {
     final native = WaveNative.instance;
     return WavePage(
       title: 'Live Audio • Receiver',
-      subtitle: 'Audio listening + adaptive relay',
+      subtitle: 'Audio listening',
       children: [
         WaveGlassCard(
-          colors: const [Color(0xFFFFFFFF), Color(0xFFE3FAF7)],
+          colors: const [Color(0xFFB0ECFF), Color(0xFF13D5C8)],
           child: Column(
             children: [
               const Icon(
@@ -491,10 +409,6 @@ class _LiveAudioReceiverScreenState extends State<LiveAudioReceiverScreen> {
                       ),
                     ],
                   ),
-                  const Text(
-                    'Your local pause and volume do not affect anyone else or relay forwarding.',
-                    style: TextStyle(color: WaveColors.muted, fontSize: 12),
-                  ),
                 ],
               ),
             );
@@ -535,17 +449,13 @@ class _LiveAudioReceiverScreenState extends State<LiveAudioReceiverScreen> {
                       )
                       : const SizedBox.shrink(),
         ),
-        const WaveReceiverPosition(),
-        const LiveNetworkPanel(),
+        const LiveNetworkPanel(showConnectedDevices: false),
         const SizedBox(height: 12),
         WaveOptionTile(
           title: 'Connection Recovery',
           subtitle: 'Review actual network state',
           icon: Icons.sync_problem_rounded,
           onTap: widget.onRecovery,
-        ),
-        const WaveNote(
-          'Relay forwarding can continue when supported peers are linked and WAVE foreground service remains active. Receiver phones do not receive movie video.',
         ),
         const SizedBox(height: 15),
         WavePrimaryButton(
