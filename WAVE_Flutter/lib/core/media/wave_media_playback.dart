@@ -24,22 +24,39 @@ class NativeMediaController {
 }
 
 class WaveMediaPlayback extends ChangeNotifier {
-  WaveMediaPlayback._() {
-    _pollTimer = Timer.periodic(
+  WaveMediaPlayback._();
+
+  @override
+  void addListener(VoidCallback listener) {
+    super.addListener(listener);
+    _pollTimer ??= Timer.periodic(
       const Duration(milliseconds: 400),
       (_) => refresh(),
     );
   }
+  @override
+  void removeListener(VoidCallback listener) {
+    super.removeListener(listener);
+    if (!hasListeners) {
+      _pollTimer?.cancel();
+      _pollTimer = null;
+    }
+  }
+
   static final WaveMediaPlayback instance = WaveMediaPlayback._();
   static const MethodChannel _native = MethodChannel('wave.native/commands');
   Timer? _pollTimer;
   NativeMediaController? player;
   String? fileName;
+  String? artist;
   String? nativeFile;
-  bool movie = true, loading = false, buffering = false;
+  bool movie = true, loading = false, buffering = false, stopped = true;
   double speed = 1;
+  double localVolume = 1.0;
+  Timer? _volumeTimer;
   String? error;
   bool _changing = false, _polling = false;
+  String? _failedOpenPath;
   bool musicAccessGranted = false, libraryLoading = false;
   final List<WaveDeviceTrack> musicLibrary = [];
   static const audioExt = {
@@ -90,6 +107,8 @@ class WaveMediaPlayback extends ChangeNotifier {
                   uri: (m['uri'] ?? '').toString(),
                   title: (m['title'] ?? 'Unknown track').toString(),
                   artist: (m['artist'] ?? '').toString(),
+                  album: (m['album'] ?? '').toString(),
+                  folder: (m['folder'] ?? '').toString(),
                   duration: Duration(
                     milliseconds: (m['durationMs'] as num?)?.toInt() ?? 0,
                   ),
@@ -105,31 +124,50 @@ class WaveMediaPlayback extends ChangeNotifier {
     }
   }
 
-  Future<bool> openDeviceTrack(WaveDeviceTrack track) async =>
-      openPath(track.uri, name: track.title, asMovie: false);
+  Future<bool> openDeviceTrack(WaveDeviceTrack track) async => openPath(
+    track.uri,
+    name: track.title,
+    asMovie: false,
+    artist: track.artist,
+    queue: musicLibrary,
+  );
 
   Future<bool> openPath(
     String path, {
     required String name,
     required bool asMovie,
+    String artist = '',
+    List<WaveDeviceTrack>? queue,
   }) async {
     if (_changing) return false;
     _changing = true;
+    _failedOpenPath = null;
     loading = true;
     error = null;
     notifyListeners();
     try {
+      final queueIndex = queue?.indexWhere((track) => track.uri == path) ?? -1;
       await _native.invokeMethod('mediaOpen', {
         'path': path,
         'title': name,
+        'artist': artist,
         'kind': asMovie ? 'video' : 'audio',
+        if (!asMovie && queue != null && queueIndex >= 0) ...{
+          'queueUris': queue.map((track) => track.uri).toList(),
+          'queueTitles': queue.map((track) => track.title).toList(),
+          'queueArtists': queue.map((track) => track.artist).toList(),
+          'queueAlbums': queue.map((track) => track.album).toList(),
+          'queueIndex': queueIndex,
+        },
       });
       fileName = name;
+      this.artist = artist;
+      stopped = false;
       movie = asMovie;
       // Do not accidentally keep showing the previous media as ready.
       player = null;
       notifyListeners();
-      for (var i = 0; i < 40; i++) {
+      for (var i = 0; i < 80; i++) {
         await Future<void>.delayed(const Duration(milliseconds: 150));
         await refresh();
         if (player?.value.isInitialized == true && nativeFile == path) break;
@@ -139,6 +177,7 @@ class WaveMediaPlayback extends ChangeNotifier {
       return true;
     } catch (e) {
       error = 'Cannot open media: $e';
+      _failedOpenPath = path;
       notifyListeners();
       return false;
     } finally {
@@ -155,18 +194,26 @@ class WaveMediaPlayback extends ChangeNotifier {
       final raw = await _native.invokeMapMethod<String, dynamic>('mediaState');
       if (raw == null) return;
       final priorMetadata =
-          '$nativeFile|$movie|$fileName|$buffering|$error|$speed';
+          '$nativeFile|$movie|$fileName|$artist|$buffering|$error|$speed|$stopped|$localVolume';
       nativeFile = (raw['file'] ?? '').toString();
       movie = raw['kind'] == 'video';
       fileName = raw['title']?.toString();
+      artist = raw['artist']?.toString();
       buffering = raw['buffering'] == true;
+      stopped = raw['stopped'] == true;
       speed = (raw['speed'] as num?)?.toDouble() ?? 1;
+      final initialized = raw['initialized'] == true;
+      // Don't fight the user's current drag with the next state poll.
+      if(_volumeTimer == null) localVolume=(raw['localVolume'] as num?)?.toDouble() ?? 1.0;
       final nativeError = (raw['error'] ?? '').toString();
       if (nativeError.isNotEmpty) error = nativeError;
+      else if (initialized && _failedOpenPath != null && nativeFile == _failedOpenPath) {
+        error = null;
+        _failedOpenPath = null;
+      }
       final metadataChanged =
           priorMetadata !=
-          '$nativeFile|$movie|$fileName|$buffering|$error|$speed';
-      final initialized = raw['initialized'] == true;
+          '$nativeFile|$movie|$fileName|$artist|$buffering|$error|$speed|$stopped|$localVolume';
       final state = NativeMediaValue(
         isInitialized: initialized,
         isPlaying: raw['isPlaying'] == true,
@@ -188,6 +235,7 @@ class WaveMediaPlayback extends ChangeNotifier {
           old == null ||
           old.isInitialized != state.isInitialized ||
           old.isPlaying != state.isPlaying ||
+          (old.aspectRatio - state.aspectRatio).abs() > 0.01 ||
           (old.position - state.position).inMilliseconds.abs() > 350 ||
           old.duration != state.duration) {
         player = NativeMediaController(state);
@@ -259,6 +307,25 @@ class WaveMediaPlayback extends ChangeNotifier {
     }
   }
 
+  void setLocalVolume(double volume) {
+    localVolume = volume.clamp(0.0,1.0).toDouble();
+    notifyListeners(); // slider responds immediately, without platform channel round-trips
+    _volumeTimer?.cancel();
+    _volumeTimer=Timer(const Duration(milliseconds: 65),() async {
+      _volumeTimer=null;
+      try {await _native.invokeMethod('mediaVolume', {'volume':localVolume});}
+      catch(e) {error='Unable to change local playback volume';notifyListeners();}
+    });
+  }
+
+  Future<void> skipLibraryTrack(int direction) async {
+    if(movie || musicLibrary.isEmpty || _changing)return;
+    final index=musicLibrary.indexWhere((track)=>track.uri==nativeFile);
+    if(index<0)return; // A manually imported file is not in the phone library.
+    final next=(index+direction+musicLibrary.length)%musicLibrary.length;
+    if(await openDeviceTrack(musicLibrary[next]))await play();
+  }
+
   Future<void> setSpeed(double speed) async {
     try {
       await _native.invokeMethod('mediaSpeed', {'speed': speed});
@@ -284,23 +351,29 @@ class WaveMediaPlayback extends ChangeNotifier {
     try {
       await _native.invokeMethod('mediaStop');
       await refresh();
-    } catch (_) {}
+    } catch (e) {
+      error = 'Stop failed: $e';
+      notifyListeners();
+    }
   }
 
   @override
   void dispose() {
     _pollTimer?.cancel();
+    _volumeTimer?.cancel();
     super.dispose();
   }
 }
 
 class WaveDeviceTrack {
-  final String uri, title, artist;
+  final String uri, title, artist, album, folder;
   final Duration duration;
   const WaveDeviceTrack({
     required this.uri,
     required this.title,
     required this.artist,
+    this.album = '',
+    this.folder = '',
     required this.duration,
   });
 }
