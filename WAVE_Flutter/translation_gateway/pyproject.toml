@@ -1,0 +1,15 @@
+[project]
+name = "wave-live-translation-gateway"
+version = "6.3.6"
+requires-python = ">=3.12,<3.14"
+dependencies = [
+  "fastapi[standard]>=0.115,<1",
+  "uvicorn[standard]>=0.30,<1",
+  "httpx>=0.27,<1",
+  "websockets>=14,<17",
+  "google-genai>=3.6.1,<4",
+]
+
+[tool.fastapi]
+entrypoint = "gateway.app:app"
+
