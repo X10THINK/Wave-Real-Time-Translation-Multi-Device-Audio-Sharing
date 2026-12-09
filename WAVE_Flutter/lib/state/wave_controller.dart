@@ -1,9 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
-
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-
 import '../core/native/wave_native.dart';
 import '../domain/models/wave_session.dart';
 import '../domain/repositories/session_repository.dart';
@@ -34,10 +32,11 @@ class WaveController extends ChangeNotifier {
     return null;
   }
 
-  SessionDraft draft(WaveFeature feature) => SessionDraft(feature)
-    ..displayName = displayName
-    ..targetLanguage = defaultLanguage
-    ..volume = defaultVolume;
+  SessionDraft draft(WaveFeature feature) =>
+      SessionDraft(feature)
+        ..displayName = displayName
+        ..targetLanguage = defaultLanguage
+        ..volume = defaultVolume;
   void _saveHistory() {
     if (_restoring) return;
     final data = jsonEncode(
@@ -58,10 +57,6 @@ class WaveController extends ChangeNotifier {
               'hostName': s.hostName,
               'source': s.audioSource.name,
               'language': s.targetLanguage,
-              'sourceLanguage': s.sourceLanguage,
-              'translatedVoice': s.translatedVoice,
-              'liveCaptions': s.liveCaptions,
-              'speakingRequests': s.speakingRequests,
             },
           )
           .toList(),
@@ -86,22 +81,24 @@ class WaveController extends ChangeNotifier {
         'microphone' => AudioSource.microphone,
         _ => s.audioSource,
       };
-      final status = !n.hosting && !n.joined
-          ? SessionStatus.reconnecting
-          : st['hostStreamPaused'] == true
-          ? SessionStatus.paused
-          : s.status == SessionStatus.lobby && n.captureSource == 'off'
-          ? SessionStatus.lobby
-          : SessionStatus.live;
+      final status =
+          !n.hosting && !n.joined
+              ? SessionStatus.reconnecting
+              : st['hostStreamPaused'] == true
+              ? SessionStatus.paused
+              : s.status == SessionStatus.lobby && n.captureSource == 'off'
+              ? SessionStatus.lobby
+              : SessionStatus.live;
       repository.put(
         s.copyWith(
           role: n.hosting ? SessionRole.host : SessionRole.receiver,
           status: status,
           participants: n.connected,
           audioSource: source,
-          name: (st['sessionName'] as String?)?.isNotEmpty == true
-              ? st['sessionName'] as String
-              : null,
+          name:
+              (st['sessionName'] as String?)?.isNotEmpty == true
+                  ? st['sessionName'] as String
+                  : null,
         ),
       );
     }
@@ -131,69 +128,54 @@ class WaveController extends ChangeNotifier {
       final raw = await _prefs.getString('sessions');
       if (raw != null) {
         try {
-          for (final entry in (jsonDecode(raw) as List).reversed) {
-            try {
-              final m = entry as Map<String, dynamic>;
-              repository.put(
-                WaveSession(
-                  id: m['id'],
-                  name: m['name'],
-                  feature: WaveFeature.values.byName(m['feature']),
-                  method: TransferMethod.values.byName(m['method']),
-                  role: SessionRole.values.byName(m['role']),
-                  status: SessionStatus.values.byName(m['status']),
-                  createdAt: DateTime.parse(m['created']),
-                  participants: m['participants'] ?? 0,
-                  maxParticipants: m['capacity'] ?? 10,
-                  joinApproval: m['approval'] ?? false,
-                  hostName: m['hostName'] ?? 'Host',
-                  audioSource: AudioSource.values.byName(
-                    m['source'] ?? 'music',
-                  ),
-                  targetLanguage: m['language'] ?? defaultLanguage,
-                  sourceLanguage: m['sourceLanguage'] ?? 'English',
-                  translatedVoice: m['translatedVoice'] ?? true,
-                  liveCaptions: m['liveCaptions'] ?? true,
-                  speakingRequests: m['speakingRequests'] ?? false,
-                ),
-              );
-            } catch (e) {
-              debugPrint('Skipping invalid saved session record: $e');
-            }
+          for (final m in (jsonDecode(raw) as List).reversed) {
+            repository.put(
+              WaveSession(
+                id: m['id'],
+                name: m['name'],
+                feature: WaveFeature.values.byName(m['feature']),
+                method: TransferMethod.values.byName(m['method']),
+                role: SessionRole.values.byName(m['role']),
+                status: SessionStatus.values.byName(m['status']),
+                createdAt: DateTime.parse(m['created']),
+                participants: m['participants'] ?? 0,
+                maxParticipants: m['capacity'] ?? 10,
+                joinApproval: m['approval'] ?? false,
+                hostName: m['hostName'] ?? 'Host',
+                audioSource: AudioSource.values.byName(m['source'] ?? 'music'),
+                targetLanguage: m['language'] ?? defaultLanguage,
+              ),
+            );
           }
         } catch (e) {
           debugPrint('Invalid saved history: $e');
         }
       }
-      // Native reconciliation is only enabled for controllers observing the
-      // Android bridge. Detached controllers (including unit tests) restore
-      // stored metadata without creating platform channel subscriptions.
-      if (_observeNative) {
-        await WaveNative.instance.refresh();
-        final n = WaveNative.instance;
-        if (n.running && getSession(n.currentRoom)?.isActive != true) {
-          final st = n.state;
-          repository.put(
-            WaveSession(
-              id: n.currentRoom,
-              name: st['sessionName']?.toString() ?? 'WAVE Room',
-              feature: n.currentFeature == 'translation'
-                  ? WaveFeature.translation
-                  : WaveFeature.audio,
-              method: TransferMethod.values.byName(n.currentMode),
-              role: n.hosting ? SessionRole.host : SessionRole.receiver,
-              status: SessionStatus.live,
-              createdAt: DateTime.fromMillisecondsSinceEpoch(
-                (st['startedAt'] as num?)?.toInt() ??
-                    DateTime.now().millisecondsSinceEpoch,
-              ),
-              maxParticipants: (st['capacity'] as num?)?.toInt() ?? 10,
-              joinApproval: st['approval'] == true,
+      await WaveNative.instance.refresh();
+      final n = WaveNative.instance;
+      if (n.running && getSession(n.currentRoom)?.isActive != true) {
+        final st = n.state;
+        repository.put(
+          WaveSession(
+            id: n.currentRoom,
+            name: st['sessionName']?.toString() ?? 'WAVE Room',
+            feature:
+                n.currentFeature == 'translation'
+                    ? WaveFeature.translation
+                    : WaveFeature.audio,
+            method: TransferMethod.values.byName(n.currentMode),
+            role: n.hosting ? SessionRole.host : SessionRole.receiver,
+            status: SessionStatus.live,
+            createdAt: DateTime.fromMillisecondsSinceEpoch(
+              (st['startedAt'] as num?)?.toInt() ??
+                  DateTime.now().millisecondsSinceEpoch,
             ),
-          );
-        }
-        _onNativeChanged();
+            maxParticipants: (st['capacity'] as num?)?.toInt() ?? 10,
+            joinApproval: st['approval'] == true,
+          ),
+        );
       }
+      _onNativeChanged();
     } catch (e) {
       debugPrint('Restore: $e');
     } finally {
@@ -216,12 +198,7 @@ class WaveController extends ChangeNotifier {
       joinApproval: d.joinApproval,
       hostName: displayName,
       audioSource: d.audioSource,
-      track: d.track,
-      sourceLanguage: d.sourceLanguage,
       targetLanguage: d.targetLanguage,
-      translatedVoice: d.translatedVoice,
-      liveCaptions: d.liveCaptions,
-      speakingRequests: d.speakingRequests,
     );
     repository.put(s);
     _saveHistory();
@@ -230,14 +207,14 @@ class WaveController extends ChangeNotifier {
   }
 
   WaveSession joinSession(SessionDraft d) {
-    final st = _observeNative
-        ? WaveNative.instance.state
-        : const <String, dynamic>{};
+    final st =
+        _observeNative ? WaveNative.instance.state : const <String, dynamic>{};
     final s = WaveSession(
       id: d.roomCode,
-      name: st['sessionName']?.toString().isNotEmpty == true
-          ? st['sessionName'].toString()
-          : 'WAVE Room',
+      name:
+          st['sessionName']?.toString().isNotEmpty == true
+              ? st['sessionName'].toString()
+              : 'WAVE Room',
       feature: d.feature,
       method: d.method ?? TransferMethod.wifi,
       role: SessionRole.receiver,
@@ -245,9 +222,6 @@ class WaveController extends ChangeNotifier {
       createdAt: DateTime.now(),
       targetLanguage: d.targetLanguage,
       sourceLanguage: d.sourceLanguage,
-      translatedVoice: d.translatedVoice,
-      liveCaptions: d.liveCaptions,
-      speakingRequests: d.speakingRequests,
       maxParticipants: (st['capacity'] as num?)?.toInt() ?? 10,
       joinApproval: st['approval'] == true,
     );
@@ -259,7 +233,7 @@ class WaveController extends ChangeNotifier {
 
   void changeStatus(String id, SessionStatus status) {
     final s = getSession(id);
-    if (s == null || !s.isActive || s.status == status) return;
+    if (s == null || !s.isActive) return;
     repository.put(s.copyWith(status: status));
     _saveHistory();
     notifyListeners();
