@@ -5,6 +5,8 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioPlaybackCaptureConfiguration
@@ -23,16 +25,22 @@ import android.os.SystemClock
 import java.util.TreeMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.locks.LockSupport
 import kotlin.math.max
 
 /** Real-time audio never crosses the Flutter event channel. V2 has a common host-clock playout deadline. */
-internal class AudioPipeline(private val context: Context, private val onFrame: (ByteArray) -> Unit) {
+internal class AudioPipeline(
+    private val context: Context,
+    private val maxQueuedFrames: Int = 20,
+    private val onFrame: (ByteArray, Long) -> Unit,
+) {
     companion object {
         private const val RATE = 16_000
         private const val FRAME_NS = 20_000_000L
         private const val WRITE_AHEAD_NS = 10_000_000L // heuristic; Android output hardware is not sample-locked
-        private const val MAX_FRAMES = 24
     }
+
+    init { require(maxQueuedFrames in 8..80) }
     private data class Scheduled(val pcm: ByteArray, val deadlineNs: Long)
     private val captureRunning = AtomicBoolean(false)
     private val playbackRunning = AtomicBoolean(false)
@@ -42,13 +50,69 @@ internal class AudioPipeline(private val context: Context, private val onFrame: 
     val droppedPlayback = AtomicLong()
     val latePlayback = AtomicLong()
     val underruns = AtomicLong()
+    val decodedFrames = AtomicLong()
+    @Volatile private var lastReceivedAudioMs = 0L
+    @Volatile private var playbackStartedAtMs = 0L
+    @Volatile private var firstAudioReceived = false
+    @Volatile private var firstAudioRecoveryAtMs = 0L
+    @Volatile private var firstAudioRecoveryAttempts = 0
+    private var recoveredReceiveAtMs = 0L
+
+    /** Attempt one timeline re-prime per audible stream stall. Silence before
+     * a first frame, remote pause and intentional local mute do not recover. */
+    fun recoverNetworkStall(now: Long): Boolean {
+        val received = lastReceivedAudioMs
+        if (!playbackEnabled || !sessionPlaybackEnabled || !hostPlaybackEnabled ||
+            received == 0L || received == recoveredReceiveAtMs ||
+            now - received < 2500L) return false
+        recoveredReceiveAtMs = received
+        resetPlaybackStream()
+        return true
+    }
+
+    /** A joined receiver can be connected/heartbeating yet never receive its first frame. */
+    fun recoverFirstAudioTimeout(now: Long, timeoutMs: Long = 4_500L): Boolean {
+        if (!playbackRunning.get() || !playbackEnabled || !sessionPlaybackEnabled ||
+            !hostPlaybackEnabled || firstAudioReceived || firstAudioRecoveryAttempts >= 3) return false
+        val started = playbackStartedAtMs
+        if (started <= 0L || now - started < timeoutMs ||
+            now - firstAudioRecoveryAtMs < timeoutMs) return false
+        firstAudioRecoveryAtMs = now
+        firstAudioRecoveryAttempts++
+        resetPlaybackStream(resetFirstAudioAttempts = false)
+        return true
+    }
+
+    fun firstAudioRecoveryCount(): Int = firstAudioRecoveryAttempts
+    fun hasReceivedFirstAudio(): Boolean = firstAudioReceived
+
+    fun receivedAudioAgeMs(now: Long): Long? =
+        lastReceivedAudioMs.takeIf { it > 0L }?.let { now - it }
+
+    @Volatile var outputErrorMs: Double? = null
+        private set
+    @Volatile var outputRoute: Int? = null
+        private set
+    @Volatile var jitterMs = 0.0
+        private set
+    private var previousDeadline = 0L
+    private var previousArrival = 0L
+    private var highSequence = -1
+    val sequenceGaps = AtomicLong()
+    val queueDepth: Int get() = synchronized(reorderLock) { frames.size }
+    val writeErrors = AtomicLong()
+    val partialWrites = AtomicLong()
+    val audioTrackUnderruns = AtomicLong()
+    @Volatile var lastWriteError: Int = 0
+        private set
+    val isPlaybackRunning: Boolean get() = playbackRunning.get()
     @Volatile var primeFrames = 2
     @Volatile var sourceKind = "off"
         private set
     /** Local and Host requested gains are independent; neither changes system volume. */
     var volume = 0.65f
         @Synchronized set(value) { field = value.coerceIn(0f, 1f); updateOutputGain() }
-    var playbackEnabled = true
+    @Volatile var playbackEnabled = true
         @Synchronized set(value) {
             val wasEnabled = field
             field = value
@@ -56,7 +120,7 @@ internal class AudioPipeline(private val context: Context, private val onFrame: 
             updateOutputGain()
         }
     /** Global Host play/pause is independent of receiver-local and Host-per-peer controls. */
-    var sessionPlaybackEnabled = true
+    @Volatile var sessionPlaybackEnabled = true
         @Synchronized set(value) {
             val was=field
             field=value
@@ -65,7 +129,7 @@ internal class AudioPipeline(private val context: Context, private val onFrame: 
         }
     var hostVolume = 1.0f
         @Synchronized set(value) {field=value.coerceIn(0f,1f);updateOutputGain()}
-    var hostPlaybackEnabled = true
+    @Volatile var hostPlaybackEnabled = true
         @Synchronized set(value) {
             val wasEnabled=field
             field=value
@@ -73,10 +137,29 @@ internal class AudioPipeline(private val context: Context, private val onFrame: 
             updateOutputGain()
         }
     @Synchronized private fun updateOutputGain() {
-        track?.setVolume(if (playbackEnabled && hostPlaybackEnabled && sessionPlaybackEnabled) volume * hostVolume else 0f)
+        val gain = if (playbackEnabled && hostPlaybackEnabled && sessionPlaybackEnabled) volume * hostVolume else 0f
+        try { track?.setVolume(gain) } catch (_: Exception) { }
     }
     @Volatile private var record: AudioRecord? = null
     @Volatile private var track: AudioTrack? = null
+    private val lastTrackUnderruns = java.util.concurrent.atomic.AtomicInteger(0)
+
+    /** Audio Share deliberately uses the original Android AudioTrack engine. */
+    val outputEngineName: String get() = "AudioTrack"
+    val audioTrackSampleRateHz: Int get() = try { track?.sampleRate ?: RATE } catch (_: Exception) { RATE }
+    val audioTrackBufferFrames: Int get() = try { track?.bufferSizeInFrames ?: 0 } catch (_: Exception) { 0 }
+    val audioTrackCapacityFrames: Int get() = try { track?.bufferCapacityInFrames ?: 0 } catch (_: Exception) { 0 }
+    val audioTrackBufferMs: Int get() = if (audioTrackSampleRateHz > 0)
+        (audioTrackBufferFrames * 1000L / audioTrackSampleRateHz).toInt() else 0
+
+    /** Start a clean session without replacing the legacy playback engine. */
+    fun beginSession() {
+        registerRouteCallback()
+        firstAudioRecoveryAttempts = 0
+        firstAudioRecoveryAtMs = 0L
+        resetPlaybackDiagnostics()
+        resetPlaybackStream()
+    }
     private var captureThread: Thread? = null
     private var playbackThread: Thread? = null
     private var aec: AcousticEchoCanceler? = null
@@ -85,10 +168,92 @@ internal class AudioPipeline(private val context: Context, private val onFrame: 
     private var projection: MediaProjection? = null
     private var projectionCallback: MediaProjection.Callback? = null
     private val manager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private val routeHandler = Handler(Looper.getMainLooper())
+    @Volatile private var routeCallbackRegistered = false
+    @Volatile private var outputRouteFingerprint = ""
+    @Volatile private var inputRouteFingerprint = ""
+    @Volatile private var lastRouteRecoveryAtMs = 0L
+    val routeChangeCount = AtomicLong(0L)
+    private val routeCallback = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) = scheduleRouteCheck()
+        override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) = scheduleRouteCheck()
+    }
     private var previousMode: Int? = null
+
+    private fun currentOutputRouteFingerprint(): String {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return "legacy"
+        val available = try {
+            manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+                .sortedBy { it.id }.joinToString(",") { "${it.id}:${it.type}" }
+        } catch (_: Exception) { "unknown" }
+        val routed = try { track?.routedDevice?.let { "${it.id}:${it.type}" } ?: "none" }
+            catch (_: Exception) { "unknown" }
+        return "$routed|$available"
+    }
+
+    private fun currentInputRouteFingerprint(): String {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return "legacy"
+        val available = try {
+            manager.getDevices(AudioManager.GET_DEVICES_INPUTS)
+                .sortedBy { it.id }.joinToString(",") { "${it.id}:${it.type}" }
+        } catch (_: Exception) { "unknown" }
+        val routed = try { record?.routedDevice?.let { "${it.id}:${it.type}" } ?: "none" }
+            catch (_: Exception) { "unknown" }
+        return "$routed|$available"
+    }
+
+    @Synchronized private fun registerRouteCallback() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || routeCallbackRegistered) return
+        try {
+            manager.registerAudioDeviceCallback(routeCallback, routeHandler)
+            outputRouteFingerprint = currentOutputRouteFingerprint()
+            inputRouteFingerprint = currentInputRouteFingerprint()
+            routeCallbackRegistered = true
+        } catch (_: Exception) { }
+    }
+
+    @Synchronized private fun unregisterRouteCallback() {
+        if (!routeCallbackRegistered) return
+        try { manager.unregisterAudioDeviceCallback(routeCallback) } catch (_: Exception) { }
+        routeCallbackRegistered = false
+    }
+
+    private fun scheduleRouteCheck() {
+        routeHandler.postDelayed({
+            val nextOutput = currentOutputRouteFingerprint()
+            val nextInput = currentInputRouteFingerprint()
+            val outputChanged = nextOutput != outputRouteFingerprint
+            val inputChanged = nextInput != inputRouteFingerprint
+            if (!outputChanged && !inputChanged) return@postDelayed
+            outputRouteFingerprint = nextOutput
+            inputRouteFingerprint = nextInput
+            routeChangeCount.incrementAndGet()
+            val now = SystemClock.elapsedRealtime()
+            if (outputChanged && playbackRunning.get() && now - lastRouteRecoveryAtMs >= 900L) {
+                lastRouteRecoveryAtMs = now
+                // Recreate only this device's output AudioTrack. Never restart
+                // the transport, room or another receiver.
+                Thread({
+                    try { recoverPlayback() } catch (_: Exception) { }
+                }, "WaveLocalAudioOutputRouteRecovery").apply { isDaemon = true; start() }
+            }
+            if (inputChanged && captureRunning.get() && sourceKind == "microphone") {
+                // Reopen only this device's AudioRecord so Android can select
+                // the newly active headset microphone or built-in input.
+                Thread({
+                    try {
+                        synchronized(this@AudioPipeline) {
+                            if (captureRunning.get() && sourceKind == "microphone") startCapture()
+                        }
+                    } catch (_: Exception) { }
+                }, "WaveLocalAudioInputRouteRecovery").apply { isDaemon = true; start() }
+            }
+        }, 250L)
+    }
 
     val isCapturing: Boolean get() = captureRunning.get()
     val pendingFrames: Int get() = synchronized(reorderLock) { frames.size }
+    val queueCapacityFrames: Int get() = maxQueuedFrames
     private fun pcmFormat(mask: Int) = AudioFormat.Builder()
         .setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(RATE).setChannelMask(mask).build()
 
@@ -124,7 +289,9 @@ internal class AudioPipeline(private val context: Context, private val onFrame: 
     /** MediaProjection permission MUST be granted by visible user action for each new session. */
     @SuppressLint("MissingPermission")
     @Synchronized fun startDeviceAudio(proj: MediaProjection) {
-        check(Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) { "Device playback capture requires Android 10+" }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            error("Device playback capture requires Android 10+")
+        }
         requireAudioPermission()
         stopCapture()
         val config = AudioPlaybackCaptureConfiguration.Builder(proj)
@@ -164,6 +331,8 @@ internal class AudioPipeline(private val context: Context, private val onFrame: 
         captureRunning.set(true)
         captureThread = Thread({
             Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
+            val stamp = android.media.AudioTimestamp()
+            var readSamples = 0L
             var consecutiveReadErrors=0
             while (captureRunning.get()) {
                 val pcm = ByteArray(MeshProtocol.FRAME_BYTES)
@@ -184,7 +353,14 @@ internal class AudioPipeline(private val context: Context, private val onFrame: 
                     continue
                 }
                 consecutiveReadErrors=0
-                if (filled == pcm.size && captureRunning.get()) onFrame(pcm)
+                if (filled == pcm.size && captureRunning.get()) {
+                    val now = SystemClock.elapsedRealtimeNanos()
+                    val valid = r.getTimestamp(stamp, android.media.AudioTimestamp.TIMEBASE_BOOTTIME) == AudioRecord.SUCCESS
+                    val firstSample = stamp.nanoTime + (readSamples - stamp.framePosition) * 1_000_000_000L / RATE
+                    val captured = if (valid && firstSample in (now - 500_000_000L)..now) firstSample else now - FRAME_NS
+                    readSamples += filled / 2
+                    onFrame(pcm, captured)
+                }
             }
             // Handle device/permission loss without leaving a dead microphone
             // object marked "active". Do not release a newer replacement record.
@@ -214,21 +390,36 @@ internal class AudioPipeline(private val context: Context, private val onFrame: 
         sourceKind = "off"; captureThread = null
     }
 
+    fun resetPlaybackDiagnostics() {
+        writeErrors.set(0L)
+        partialWrites.set(0L)
+        lastWriteError = 0
+        audioTrackUnderruns.set(0L)
+        lastTrackUnderruns.set(0)
+    }
+
     @Synchronized fun startPlayback() {
         if (playbackRunning.get()) return
-        val min = AudioTrack.getMinBufferSize(RATE, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
-        check(min > 0) { "AudioTrack not supported" }
-        val t = AudioTrack.Builder()
-            .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
-            .setAudioFormat(pcmFormat(AudioFormat.CHANNEL_OUT_MONO))
-            .setTransferMode(AudioTrack.MODE_STREAM)
-            .setBufferSizeInBytes(max(min, MeshProtocol.FRAME_BYTES * 4))
-            .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY).build()
-        if (t.state != AudioTrack.STATE_INITIALIZED) { t.release(); error("Could not start receiver speaker") }
+        registerRouteCallback()
+
+        // Preserve the legacy AudioTrack playback path. Request a 40 ms media
+        // buffer; Android's device-specific minimum still wins when larger.
+        // Scheduled 20 ms writes keep the software queue independently bounded.
+        val t = Pcm16AudioTrackIO.createLowLatencyMonoTrack(
+            sampleRateHz = RATE,
+            usage = AudioAttributes.USAGE_MEDIA,
+            bufferDurationMs = 40,
+            contentType = AudioAttributes.CONTENT_TYPE_MUSIC,
+        )
+        if (t.state != AudioTrack.STATE_INITIALIZED) {
+            t.release()
+            error("Could not start receiver speaker")
+        }
         track = t
         t.setVolume(if (playbackEnabled && hostPlaybackEnabled && sessionPlaybackEnabled) volume * hostVolume else 0f)
         synchronized(reorderLock) { frames.clear() }
+        playbackStartedAtMs = SystemClock.elapsedRealtime()
+        firstAudioReceived = false
         playbackRunning.set(true)
         playbackThread = Thread({
             Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
@@ -236,14 +427,29 @@ internal class AudioPipeline(private val context: Context, private val onFrame: 
             var nextSeq: Int? = null
             var nextDeadlineNs = 0L
             var consecutiveMisses = 0
+            var writtenSamples = 0L
+            val presentation = android.media.AudioTimestamp()
             var started = false
             var knownEpoch=playbackEpoch.get()
             while (playbackRunning.get()) {
                 if(knownEpoch!=playbackEpoch.get()) {
                     knownEpoch=playbackEpoch.get()
                     nextSeq=null;nextDeadlineNs=0;consecutiveMisses=0
-                    try{t.pause();t.flush()}catch(_:Exception){}
+                    try { t.pause(); t.flush() } catch (_: Exception) {}
+                    writtenSamples = 0; outputErrorMs = null
                     started=false
+                }
+                if (!playbackEnabled || !hostPlaybackEnabled || !sessionPlaybackEnabled) {
+                    synchronized(reorderLock) { frames.clear() }
+                    nextSeq=null;nextDeadlineNs=0;consecutiveMisses=0
+                    if (started) {
+                        try { t.pause(); t.flush() } catch (_: Exception) {}
+                        writtenSamples = 0; outputErrorMs = null
+                    started=false
+                    }
+                    LockSupport.parkNanos(10_000_000L)
+                    if (Thread.currentThread().isInterrupted && !playbackRunning.get()) break
+                    continue
                 }
                 var shouldWaitForPrime = false
                 synchronized(reorderLock) {
@@ -264,7 +470,8 @@ internal class AudioPipeline(private val context: Context, private val onFrame: 
                     }
                 }
                 if (shouldWaitForPrime) {
-                    try { Thread.sleep(4) } catch (_: InterruptedException) {}
+                    LockSupport.parkNanos(4_000_000L)
+                    if (!playbackRunning.get()) break
                     continue
                 }
                 val seq = nextSeq ?: continue
@@ -277,9 +484,10 @@ internal class AudioPipeline(private val context: Context, private val onFrame: 
                 }
                 val waitNs = nextDeadlineNs - WRITE_AHEAD_NS - now
                 if (waitNs > 0) {
-                    try { Thread.sleep(waitNs / 1_000_000L, (waitNs % 1_000_000L).toInt()) }
-                    catch (_: InterruptedException) { if (!playbackRunning.get()) break }
+                    LockSupport.parkNanos(waitNs)
+                    if (!playbackRunning.get()) break
                 }
+                if (knownEpoch != playbackEpoch.get()) continue
                 // IMPORTANT: only dequeue at scheduled write time; a late-arriving packet may
                 // still be in time for its playout deadline.
                 val frame = synchronized(reorderLock) {
@@ -290,37 +498,135 @@ internal class AudioPipeline(private val context: Context, private val onFrame: 
                 else {
                     consecutiveMisses = 0
                     val divergence = frame.deadlineNs - nextDeadlineNs
-                    if (kotlin.math.abs(divergence) < 25_000_000L) nextDeadlineNs += divergence / 8
+                    nextDeadlineNs += (divergence / 8).coerceIn(-2_000_000L, 4_000_000L)
                 }
                 if (consecutiveMisses >= 6) { nextSeq = null; continue }
+                if (knownEpoch != playbackEpoch.get()) continue
+                val outputPcm = frame?.pcm ?: silence
                 try {
                     if (!started) { t.play(); started = true }
-                    t.write(frame?.pcm ?: silence, 0, MeshProtocol.FRAME_BYTES, AudioTrack.WRITE_BLOCKING)
-                } catch (_: Exception) { break }
+                    if (!writeFrameFully(t, outputPcm)) {
+                        // Mark the thread stopped so the session watchdog can
+                        // recreate a dead AudioTrack instead of seeing a false
+                        // "running" state forever.
+                        if (playbackRunning.get()) {
+                            writeErrors.incrementAndGet()
+                            if (lastWriteError == 0) lastWriteError = AudioTrack.ERROR_INVALID_OPERATION
+                            playbackRunning.set(false)
+                        }
+                        break
+                    }
+                    if (seq % 10 == 0 && t.getTimestamp(presentation)) {
+                        val pendingSamples = writtenSamples - presentation.framePosition
+                        if (pendingSamples in -RATE.toLong()..RATE.toLong()) {
+                            val estimatedNs = presentation.nanoTime +
+                                (SystemClock.elapsedRealtimeNanos() - System.nanoTime()) +
+                                pendingSamples * 1_000_000_000L / RATE
+                            outputErrorMs = (estimatedNs - nextDeadlineNs) / 1e6
+                        }
+                        outputRoute = t.routedDevice?.type
+                    }
+                    writtenSamples += outputPcm.size / 2
+                    sampleTrackUnderruns(t)
+                } catch (_: Exception) {
+                    writeErrors.incrementAndGet()
+                    lastWriteError = AudioTrack.ERROR_INVALID_OPERATION
+                    playbackRunning.set(false)
+                    break
+                }
                 nextSeq = seq + 1
                 nextDeadlineNs += FRAME_NS
             }
+            // If the output failed, the session watchdog owns AudioTrack recovery.
         }, "MeshScheduledSpeaker").apply { start() }
+    }
+
+    /**
+     * AudioTrack blocking writes are expected to complete, but a short write or
+     * error must not be treated as a complete 20 ms frame. Retry short positive
+     * writes and fail closed on repeated zero/negative results.
+     */
+    private fun writeFrameFully(output: AudioTrack, pcm: ByteArray): Boolean {
+        var offset = 0
+        val expires = SystemClock.elapsedRealtimeNanos() + FRAME_NS * 2
+        while (offset < pcm.size && playbackRunning.get()) {
+            if (SystemClock.elapsedRealtimeNanos() >= expires) { lastWriteError = AudioTrack.ERROR_INVALID_OPERATION; return false }
+            val remaining = pcm.size - offset
+            val written = output.write(pcm, offset, remaining, AudioTrack.WRITE_NON_BLOCKING)
+            when {
+                written > 0 -> {
+                    if (written < remaining) partialWrites.incrementAndGet()
+                    offset += written
+                }
+                written == 0 -> {
+                    LockSupport.parkNanos(500_000L)
+                }
+                else -> {
+                    lastWriteError = written
+                    return false
+                }
+            }
+        }
+        return offset == pcm.size
     }
 
     /** Reset sequence/jitter state when the elected Host changes or media seeks.
      * Otherwise new stream seq=0 can be ignored behind old sequence values. */
-    fun resetPlaybackStream() {
-        synchronized(reorderLock) {frames.clear()}
+    private fun sampleTrackUnderruns(output: AudioTrack) {
+        val current = try { output.underrunCount } catch (_: Exception) { return }
+        val previous = lastTrackUnderruns.getAndSet(current)
+        if (current > previous) audioTrackUnderruns.addAndGet((current - previous).toLong())
+    }
+
+    fun resetPlaybackStream(resetFirstAudioAttempts: Boolean = true) {
+        synchronized(reorderLock) {
+            frames.clear()
+            previousDeadline = 0
+            highSequence = -1
+            jitterMs = 0.0
+        }
+        playbackStartedAtMs = SystemClock.elapsedRealtime()
+        firstAudioReceived = false
+        if (resetFirstAudioAttempts) firstAudioRecoveryAttempts = 0
+        lastReceivedAudioMs = 0L
         playbackEpoch.incrementAndGet()
     }
 
     /** Invoked for unique audio packets only, with host-clock offset established by four-way sync. */
     fun enqueue(sequence: Int, pcm: ByteArray, deadlineNs: Long) {
         if (!playbackRunning.get()) return
+        if (pcm.size != MeshProtocol.FRAME_BYTES) { droppedPlayback.incrementAndGet(); return }
+        decodedFrames.incrementAndGet()
+        lastReceivedAudioMs = SystemClock.elapsedRealtime()
+        firstAudioReceived = true
+        firstAudioRecoveryAttempts = 0
         val now = SystemClock.elapsedRealtimeNanos()
         if (deadlineNs < now - 15_000_000L) { latePlayback.incrementAndGet(); return }
-        if (deadlineNs > now + 2_000_000_000L) { droppedPlayback.incrementAndGet(); return }
+        if (deadlineNs > now + 720_000_000L) { droppedPlayback.incrementAndGet(); return }
         synchronized(reorderLock) {
+            if (sequence > highSequence) {
+                if (highSequence >= 0 && previousDeadline != 0L) {
+                    sequenceGaps.addAndGet((sequence - highSequence - 1).toLong())
+                    val variation = kotlin.math.abs((now - previousArrival) - (deadlineNs - previousDeadline)) / 1e6
+                    jitterMs += (variation - jitterMs) / 16
+                }
+                highSequence = sequence
+                previousDeadline = deadlineNs
+                previousArrival = now
+            }
             // First packet wins. Never overwrite a queued frame with a later duplicate.
             if (!frames.containsKey(sequence)) frames[sequence] = Scheduled(pcm, deadlineNs)
-            while (frames.size > MAX_FRAMES) { frames.pollFirstEntry(); droppedPlayback.incrementAndGet() }
+            val capacity = maxOf(maxQueuedFrames, ((deadlineNs - now).coerceAtLeast(0) / FRAME_NS).toInt() + 4).coerceAtMost(40)
+            while (frames.size > capacity) { frames.pollFirstEntry(); droppedPlayback.incrementAndGet() }
         }
+    }
+
+    /** Recreate a failed receiver AudioTrack without resetting the Host session. */
+    @Synchronized fun recoverPlayback() {
+        if (!playbackEnabled || !sessionPlaybackEnabled || !hostPlaybackEnabled) return
+        if (playbackRunning.get()) stopPlayback()
+        resetPlaybackStream()
+        startPlayback()
     }
 
     @Synchronized fun stopPlayback() {
@@ -330,7 +636,8 @@ internal class AudioPipeline(private val context: Context, private val onFrame: 
         try { track?.flush() } catch (_: Exception) {}
         try { playbackThread?.join(350) } catch (_: InterruptedException) {}
         try { track?.release() } catch (_: Exception) {}
-        track = null; playbackThread = null
+        track = null
+        playbackThread = null
         synchronized(reorderLock) { frames.clear() }
     }
 
@@ -340,11 +647,18 @@ internal class AudioPipeline(private val context: Context, private val onFrame: 
         stopCapture()
         sourceKind = "internalMedia"
     }
-    fun acceptInternalMedia(pcm: ByteArray) {
-        if (sourceKind == "internalMedia" && pcm.size == MeshProtocol.FRAME_BYTES) onFrame(pcm)
+    fun acceptInternalMedia(pcm: ByteArray, capturedNs: Long) {
+        if (sourceKind == "internalMedia" && pcm.size == MeshProtocol.FRAME_BYTES) {
+            onFrame(pcm, capturedNs)
+        }
     }
     @Synchronized fun releaseInternalMedia() {
         if (sourceKind == "internalMedia") sourceKind = "off"
     }
-    fun stopAll() { stopCapture(); releaseInternalMedia(); stopPlayback() }
+    fun stopAll() {
+        stopCapture()
+        releaseInternalMedia()
+        stopPlayback()
+        unregisterRouteCallback()
+    }
 }
