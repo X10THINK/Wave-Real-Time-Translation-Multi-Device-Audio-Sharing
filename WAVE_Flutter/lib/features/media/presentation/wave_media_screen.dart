@@ -1,505 +1,408 @@
+import 'dart:async';
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import '../../../core/native/wave_native.dart';
+
 import '../../../core/media/wave_media_playback.dart';
+import '../../../core/native/wave_native.dart';
+import '../../../core/theme/wave_appearance.dart';
+import '../../../core/theme/wave_design.dart';
+import '../../../core/theme/wave_theme.dart';
+import '../../../core/ui/wave_background.dart';
 import '../../../core/ui/wave_widgets.dart';
-import '../../session_flow/flow_coordinator.dart';
 import '../../../domain/models/wave_session.dart';
+import '../../session_flow/flow_coordinator.dart';
+
+part 'wave_music_presentation.dart';
+part 'wave_video_presentation.dart';
 
 class WaveMediaScreen extends StatefulWidget {
+  const WaveMediaScreen({super.key, this.movie = true, this.startNowPlaying = false});
+
   final bool movie;
-  const WaveMediaScreen({super.key, this.movie = true});
+  final bool startNowPlaying;
+
   @override
   State<WaveMediaScreen> createState() => _WaveMediaScreenState();
 }
 
+enum _MusicSort { library, title, artist, duration }
+enum _MusicCategory { songs, albums, artists, folders }
+
 class _WaveMediaScreenState extends State<WaveMediaScreen>
     with WidgetsBindingObserver {
   final media = WaveMediaPlayback.instance;
-  String search = '', fit = 'fit';
-  double? seeking;
+  final native = WaveNative.instance;
+  final _musicScroll = ScrollController();
+  final _videoSurfaceKey = GlobalKey(debugLabel: 'WAVE video surface');
+
+  String _search = '';
+  String _videoFit = 'fit';
+  _MusicSort _musicSort = _MusicSort.library;
+  bool _showSearch = false;
+  _MusicCategory _musicCategory = _MusicCategory.songs;
+  bool _nowPlaying = false;
+  int _artSeek = 10;
+  bool _fullscreen = false;
+  bool _videoControlsVisible = true;
+  bool _changingFit = false;
+
+  bool get _ready =>
+      media.player?.value.isInitialized == true && media.movie == widget.movie;
+  bool get _playing => _ready && media.player?.value.isPlaying == true;
+  WaveDeviceTrack? get _selectedTrack => media.musicLibrary
+      .where((track) => track.uri == media.nativeFile)
+      .firstOrNull;
+  bool get _canSkip =>
+      _ready &&
+      !media.loading &&
+      media.musicLibrary.length > 1 &&
+      _selectedTrack != null;
+
   @override
   void initState() {
     super.initState();
+    _nowPlaying = widget.startNowPlaying && !widget.movie;
     WidgetsBinding.instance.addObserver(this);
-    media.addListener(refresh);
-    WaveNative.instance.addListener(refresh);
-    media.refresh();
-    if (!widget.movie)
+    media.addListener(_refresh);
+    native.addListener(_refresh);
+    unawaited(media.refresh());
+    if (!widget.movie) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) media.loadMusicLibrary();
+        if (mounted) unawaited(media.loadMusicLibrary());
       });
+    }
   }
 
-  void refresh() {
+  void _updatePresentation(VoidCallback update) => setState(update);
+
+  void _refresh() {
     if (mounted) setState(() {});
   }
 
-  void pauseOwnVideo() {
-    if (widget.movie && media.movie) media.pause();
+  void _pauseOwnVideo() {
+    if (widget.movie && media.movie) unawaited(media.pause());
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden)
-      pauseOwnVideo();
-    if (state == AppLifecycleState.resumed) media.refresh();
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden) {
+      _pauseOwnVideo();
+    }
+    if (state == AppLifecycleState.resumed) unawaited(media.refresh());
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    media.removeListener(refresh);
-    WaveNative.instance.removeListener(refresh);
-    pauseOwnVideo();
+    media.removeListener(_refresh);
+    native.removeListener(_refresh);
+    _musicScroll.dispose();
+    if (_fullscreen) {
+      unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
+    }
+    _pauseOwnVideo();
     super.dispose();
   }
 
-  String time(Duration d) =>
-      '${d.inMinutes}:${(d.inSeconds % 60).toString().padLeft(2, '0')}';
+  void _startAudioShare() => WaveFlow.start(context, WaveFeature.audio);
+
+  Future<void> _playTrack(WaveDeviceTrack track) async {
+    if (_ready && media.nativeFile == track.uri) {
+      await media.play();
+    } else if (await media.openDeviceTrack(track)) {
+      await media.play();
+    }
+  }
+
+  void _shuffle(List<WaveDeviceTrack> tracks) {
+    final alternatives = tracks
+        .where((track) => track.uri != media.nativeFile)
+        .toList();
+    final choices = alternatives.isEmpty ? tracks : alternatives;
+    if (choices.isNotEmpty) {
+      unawaited(_playTrack(choices[math.Random().nextInt(choices.length)]));
+    }
+  }
+
+  void _skipTrack(int direction) =>
+      unawaited(media.skipLibraryTrack(direction));
+
+  void _skipVideo(int seconds) {
+    if (!_ready) return;
+    final value = media.player!.value;
+    final target = (value.position + Duration(seconds: seconds)).inMilliseconds
+        .clamp(0, value.duration.inMilliseconds);
+    unawaited(media.seek(Duration(milliseconds: target)));
+  }
+
+  Future<void> _setVideoFit(String mode) async {
+    if (_changingFit || mode == _videoFit) return;
+    setState(() => _changingFit = true);
+    try {
+      await const MethodChannel(
+        'wave.native/commands',
+      ).invokeMethod<void>('mediaFit', {'mode': mode});
+      if (mounted) setState(() => _videoFit = mode);
+    } on Exception {
+      if (mounted) waveToast(context, 'Unable to change video scaling.');
+    } finally {
+      if (mounted) setState(() => _changingFit = false);
+    }
+  }
+
+  void _setFullscreen(bool fullscreen) {
+    if (_fullscreen == fullscreen) return;
+    setState(() {
+      _fullscreen = fullscreen;
+      _videoControlsVisible = true;
+    });
+    unawaited(
+      SystemChrome.setEnabledSystemUIMode(
+        fullscreen ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      widget.movie ? _buildVideo() : _buildMusic();
+}
+
+String _mediaTime(Duration duration) {
+  final seconds = (duration.inSeconds % 60).toString().padLeft(2, '0');
+  if (duration.inHours == 0) return '${duration.inMinutes}:$seconds';
+  final minutes = (duration.inMinutes % 60).toString().padLeft(2, '0');
+  return '${duration.inHours}:$minutes:$seconds';
+}
+
+class _MediaTimeline extends StatefulWidget {
+  const _MediaTimeline({
+    required this.media,
+    required this.ready,
+    this.dark = false,
+    this.compact = false,
+  });
+
+  final WaveMediaPlayback media;
+  final bool ready;
+  final bool dark;
+  final bool compact;
+
+  @override
+  State<_MediaTimeline> createState() => _MediaTimelineState();
+}
+
+class _MediaTimelineState extends State<_MediaTimeline> {
+  double? _seeking;
+
   @override
   Widget build(BuildContext context) {
-    final value = media.player?.value;
-    final ready = value?.isInitialized == true && media.movie == widget.movie;
-    final pos = ready ? value!.position : Duration.zero;
-    final duration = ready ? value!.duration : Duration.zero;
-    final max =
-        duration.inMilliseconds > 0 ? duration.inMilliseconds.toDouble() : 1.0;
-    final n = WaveNative.instance;
-    final tracks =
-        media.musicLibrary
-            .where(
-              (t) => '${t.title} ${t.artist}'.toLowerCase().contains(
-                search.toLowerCase(),
-              ),
-            )
-            .toList();
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(widget.movie ? 'Video Player' : 'Music Player'),
-      ),
-      body: CustomScrollView(
-        slivers: [
-          SliverPadding(
-            padding: const EdgeInsets.all(16),
-            sliver: SliverList.list(
-              children: [
-                WaveNote(
-                  n.running && n.hosting
-                      ? 'Sharing audio with your room. Video stays on this device.'
-                      : n.running
-                      ? 'Local playback only. The host controls shared audio.'
-                      : 'Local playback only. Start a room to share audio.',
-                ),
-                if (!n.running)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 12),
-                    child: WavePrimaryButton(
-                      title: 'Start Audio Sharing',
-                      onPressed:
-                          () => WaveFlow.start(context, WaveFeature.audio),
-                    ),
-                  ),
-                const SizedBox(height: 16),
-                if (widget.movie && ready) ...[
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(18),
-                    child: ColoredBox(
-                      color: Colors.black,
-                      child: AspectRatio(
-                        aspectRatio: value!.aspectRatio.clamp(0.6, 2.5).toDouble(),
-                        child: const AndroidView(viewType: 'wave/native_video'),
-                      ),
-                    ),
-                  ),
-                  Wrap(
-                    spacing: 8,
-                    children: [
-                      for (final mode in ['fit', 'fill', 'zoom'])
-                        ChoiceChip(
-                          label: Text(mode),
-                          selected: fit == mode,
-                          onSelected: (_) async {
-                            await const MethodChannel(
-                              'wave.native/commands',
-                            ).invokeMethod('mediaFit', {'mode': mode});
-                            if (mounted) setState(() => fit = mode);
-                          },
-                        ),
-                      IconButton(
-                        tooltip: 'Fullscreen',
-                        icon: const Icon(Icons.fullscreen),
-                        onPressed:
-                            () => Navigator.push(
-                              context,
-                              MaterialPageRoute<void>(
-                                builder: (_) => const _FullScreenWaveVideo(),
-                              ),
-                            ),
-                      ),
-                    ],
-                  ),
-                ] else
-                  Icon(
-                    widget.movie ? Icons.movie : Icons.library_music,
-                    size: 72,
-                  ),
-                Text(
-                  ready
-                      ? media.fileName ?? 'Selected media'
-                      : 'Choose ${widget.movie ? 'a video' : 'a track'}',
-                  textAlign: TextAlign.center,
-                  style: Theme.of(context).textTheme.titleLarge,
-                ),
-                const SizedBox(height: 12),
-                WavePrimaryButton(
-                  title: widget.movie ? 'Open Video' : 'Choose Audio File',
-                  icon: Icons.folder_open,
-                  onPressed:
-                      media.loading
-                          ? null
-                          : () => media.pick(asMovie: widget.movie),
-                ),
-                if (media.loading || media.buffering)
-                  const Padding(
-                    padding: EdgeInsets.all(12),
-                    child: LinearProgressIndicator(
-                      semanticsLabel: 'Loading media',
-                    ),
-                  ),
-                Slider(
-                  label: '${time(pos)} of ${time(duration)}',
-                  value: (seeking ?? pos.inMilliseconds.toDouble()).clamp(
-                    0.0,
-                    max,
-                  ),
-                  max: max,
-                  onChanged: ready ? (v) => setState(() => seeking = v) : null,
-                  onChangeEnd:
-                      ready
-                          ? (v) async {
-                            setState(() => seeking = null);
-                            await media.seek(Duration(milliseconds: v.round()));
-                          }
-                          : null,
-                ),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [Text(time(pos)), Text(time(duration))],
-                ),
-                Wrap(
-                  alignment: WrapAlignment.center,
-                  spacing: 12,
-                  children: [
-                    IconButton(
-                      tooltip: 'Back 10 seconds',
-                      icon: const Icon(Icons.replay_10),
-                      onPressed:
-                          ready
-                              ? () => media.seek(
-                                Duration(
-                                  milliseconds: (pos.inMilliseconds - 10000)
-                                      .clamp(0, duration.inMilliseconds),
-                                ),
-                              )
-                              : null,
-                    ),
-                    IconButton.filled(
-                      tooltip: value?.isPlaying == true ? 'Pause' : 'Play',
-                      icon: Icon(
-                        value?.isPlaying == true
-                            ? Icons.pause
-                            : Icons.play_arrow,
-                      ),
-                      onPressed: ready ? media.toggle : null,
-                    ),
-                    IconButton(
-                      tooltip: 'Forward 10 seconds',
-                      icon: const Icon(Icons.forward_10),
-                      onPressed:
-                          ready
-                              ? () => media.seek(
-                                Duration(
-                                  milliseconds: (pos.inMilliseconds + 10000)
-                                      .clamp(0, duration.inMilliseconds),
-                                ),
-                              )
-                              : null,
-                    ),
-                    PopupMenuButton<double>(
-                      tooltip: 'Playback speed',
-                      enabled: ready,
-                      onSelected: media.setSpeed,
-                      itemBuilder:
-                          (_) => [
-                            for (final v in [.5, .75, 1.0, 1.25, 1.5, 2.0])
-                              PopupMenuItem(value: v, child: Text('$v×')),
-                          ],
-                      child: Padding(
-                        padding: const EdgeInsets.all(14),
-                        child: Text('${media.speed}×'),
-                      ),
-                    ),
-                  ],
-                ),
-                if (media.error != null) WaveNote(media.error!),
-                if (!widget.movie) ...[
-                  const SizedBox(height: 20),
-                  const WaveLabel('My Music'),
-                  if (media.libraryLoading) const LinearProgressIndicator(),
-                  if (!media.musicAccessGranted) ...[
-                    const Text(
-                      'Allow music access, or choose an individual file above.',
-                    ),
-                    WavePrimaryButton(
-                      title: 'Allow Music Access',
-                      onPressed:
-                          media.libraryLoading
-                              ? null
-                              : () => media.loadMusicLibrary(),
-                    ),
-                    TextButton(
-                      onPressed: n.openAppSettings,
-                      child: const Text('Open App Permission Settings'),
-                    ),
-                  ] else ...[
-                    TextField(
-                      decoration: const InputDecoration(
-                        labelText: 'Search songs or artists',
-                        prefixIcon: Icon(Icons.search),
-                      ),
-                      onChanged: (v) => setState(() => search = v),
-                    ),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            '${tracks.length} of ${media.musicLibrary.length} tracks',
-                          ),
-                        ),
-                        IconButton(
-                          tooltip: 'Refresh music',
-                          onPressed: () => media.loadMusicLibrary(),
-                          icon: const Icon(Icons.refresh),
-                        ),
-                      ],
-                    ),
-                    if (tracks.isEmpty && !media.libraryLoading)
-                      const Text(
-                        'No matching music. Try another search or choose a file.',
-                      ),
-                  ],
-                ],
-              ],
+    final current = widget.ready ? widget.media.player?.value : null;
+    final duration = current?.duration ?? Duration.zero;
+    final position = current?.position ?? Duration.zero;
+    final max = math.max(1, duration.inMilliseconds).toDouble();
+    final canSeek = duration.inMilliseconds > 0;
+    final value = (_seeking ?? position.inMilliseconds.toDouble()).clamp(
+      0.0,
+      max,
+    );
+    final textColor = widget.dark
+        ? Colors.white
+        : WaveAppearance.of(context).color(WaveColors.muted);
+    final data = SliderTheme.of(context);
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        SliderTheme(
+          data: data.copyWith(
+            trackHeight: widget.compact ? 4 : data.trackHeight,
+            activeTrackColor: widget.dark
+                ? const Color(0xFF51DFD1)
+                : data.activeTrackColor,
+            inactiveTrackColor: widget.dark
+                ? Colors.white30
+                : data.inactiveTrackColor,
+            thumbColor: Colors.white,
+          ),
+          child: Semantics(
+            label: 'Playback position',
+            child: Slider(
+              max: max,
+              value: value,
+              semanticFormatterCallback: (ms) =>
+                  _mediaTime(Duration(milliseconds: ms.round())),
+              onChanged: canSeek
+                  ? (next) => setState(() => _seeking = next)
+                  : null,
+              onChangeEnd: canSeek
+                  ? (next) {
+                      setState(() => _seeking = null);
+                      unawaited(
+                        widget.media.seek(Duration(milliseconds: next.round())),
+                      );
+                    }
+                  : null,
             ),
           ),
-          if (!widget.movie && media.musicAccessGranted)
-            SliverList.builder(
-              itemCount: tracks.length,
-              itemBuilder: (context, index) {
-                final t = tracks[index];
-                return ListTile(
-                  leading: const Icon(Icons.music_note),
-                  title: Text(t.title),
-                  subtitle: Text(t.artist),
-                  trailing: const Icon(Icons.play_arrow),
-                  enabled: !media.loading,
-                  onTap: () async {
-                    if (await media.openDeviceTrack(t)) await media.play();
-                  },
-                );
-              },
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                _mediaTime(Duration(milliseconds: value.round())),
+                style: TextStyle(color: textColor, fontSize: 12),
+              ),
+              Text(
+                _mediaTime(duration),
+                style: TextStyle(color: textColor, fontSize: 12),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _MediaSpeed extends StatelessWidget {
+  const _MediaSpeed({
+    required this.media,
+    required this.ready,
+  });
+
+  final WaveMediaPlayback media;
+  final bool ready;
+
+  @override
+  Widget build(BuildContext context) => PopupMenuButton<double>(
+    tooltip: 'Playback speed',
+    enabled: ready,
+    initialValue: media.speed,
+    onSelected: media.setSpeed,
+    itemBuilder: (_) => [
+      for (final speed in [.5, .75, 1.0, 1.25, 1.5, 2.0])
+        PopupMenuItem(value: speed, child: Text('$speed×')),
+    ],
+    child: ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: 48, minWidth: 52),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        child: Center(
+          child: Text(
+            '${media.speed}×',
+            style: TextStyle(
+              color: Theme.of(context).colorScheme.primary,
+              fontWeight: FontWeight.w800,
             ),
-          const SliverToBoxAdapter(child: SizedBox(height: 30)),
-        ],
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+class _PlayControl extends StatelessWidget {
+  const _PlayControl({
+    required this.playing,
+    required this.onTap,
+    this.size = 64,
+    this.onVideo = false,
+  });
+
+  final bool playing;
+  final VoidCallback? onTap;
+  final double size;
+  final bool onVideo;
+
+  @override
+  Widget build(BuildContext context) {
+    final appearance = WaveAppearance.of(context);
+    final diameter = math.max(48.0, size * appearance.componentScale);
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        gradient: onTap != null && !onVideo
+            ? appearance.gradient(WaveDesign.actionSurface)
+            : null,
+        color: onVideo
+            ? Colors.black54
+            : onTap == null
+            ? const Color(0xFFC5DEDF)
+            : null,
+        border: Border.all(color: Colors.white70, width: 1.6),
+        boxShadow: onTap != null && !onVideo ? WaveDesign.pearlShadows : null,
+      ),
+      child: IconButton(
+        tooltip: playing ? 'Pause' : 'Play',
+        constraints: BoxConstraints.tightFor(width: diameter, height: diameter),
+        padding: EdgeInsets.zero,
+        color: Colors.white,
+        disabledColor: const Color(0xFF527278),
+        icon: Icon(
+          playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
+          size: diameter * .52,
+        ),
+        onPressed: onTap,
       ),
     );
   }
 }
 
-/// Immersive media controls. The native surface is transferred (not duplicated)
-/// when this route opens and returns to the inline player when it closes.
-class _FullScreenWaveVideo extends StatefulWidget {
-  const _FullScreenWaveVideo();
-  @override
-  State<_FullScreenWaveVideo> createState() => _FullScreenWaveVideoState();
-}
+class _AudioSharePanel extends StatelessWidget {
+  const _AudioSharePanel({
+    required this.native,
+    required this.movie,
+    required this.onStart,
+  });
 
-class _FullScreenWaveVideoState extends State<_FullScreenWaveVideo> {
-  double? _seekingMs;
-  bool _controlsVisible = true;
-  String _fit = 'fit';
-  final _api = const MethodChannel('wave.native/commands');
-
-  String _timestamp(Duration d) {
-    final sec = (d.inSeconds % 60).toString().padLeft(2, '0');
-    final min = (d.inMinutes % 60).toString().padLeft(2, '0');
-    return d.inHours > 0 ? '${d.inHours}:$min:$sec' : '${d.inMinutes}:$sec';
-  }
-
-  Future<void> _setFit(String mode) async {
-    try {
-      await _api.invokeMethod<void>('mediaFit', {'mode': mode});
-      if (mounted) setState(() => _fit = mode);
-    } catch (e) {
-      if (mounted) waveToast(context, 'Cannot change video fit: $e');
-    }
-  }
+  final WaveNative native;
+  final bool movie;
+  final VoidCallback onStart;
 
   @override
   Widget build(BuildContext context) {
-    final media = WaveMediaPlayback.instance;
-    return Scaffold(
-      backgroundColor: Colors.black,
-      body: Stack(
+    final detail = !native.running
+        ? (movie
+              ? 'Video stays on this device. Start a room to share its audio.'
+              : 'Start a room to share audio with nearby listeners.')
+        : native.hosting && native.currentFeature == 'audio'
+        ? (movie
+              ? 'Audio Share room is active. Video stays on this device.'
+              : 'An Audio Share host room is active.')
+        : 'Playback is local while this room is active.';
+    return WaveGlassCard(
+      colors: const [WaveColors.lightAqua],
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Positioned.fill(child: ColoredBox(
-            color: Colors.black,
-            child: AndroidView(viewType: 'wave/native_video'),
-          )),
-          // Touching the picture reveals or hides the playback chrome.
-          Positioned.fill(
-            child: GestureDetector(
-              behavior: HitTestBehavior.translucent,
-              onTap: () => setState(() => _controlsVisible = !_controlsVisible),
-            ),
-          ),
-          SafeArea(
-            child: AnimatedBuilder(
-              animation: media,
-              builder: (context, _) {
-                final current = media.player?.value;
-                final ready = current?.isInitialized == true && media.movie;
-                final duration = current?.duration ?? Duration.zero;
-                final position = current?.position ?? Duration.zero;
-                final maxMs = duration.inMilliseconds > 0
-                    ? duration.inMilliseconds.toDouble() : 1.0;
-                return IgnorePointer(
-                  ignoring: !_controlsVisible,
-                  child: AnimatedOpacity(
-                    duration: const Duration(milliseconds: 180),
-                    opacity: _controlsVisible ? 1 : 0,
-                    child: Column(
-                      children: [
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                          decoration: const BoxDecoration(
-                            gradient: LinearGradient(
-                              begin: Alignment.topCenter,
-                              end: Alignment.bottomCenter,
-                              colors: [Color(0xD9000000), Color(0x00000000)],
-                            ),
-                          ),
-                          child: Row(children: [
-                            IconButton(
-                              tooltip: 'Exit fullscreen',
-                              icon: const Icon(Icons.arrow_back_rounded, color: Colors.white),
-                              onPressed: () => Navigator.pop(context),
-                            ),
-                            const SizedBox(width: 6),
-                            Expanded(child: Text(
-                              media.fileName ?? 'Now Playing',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700),
-                            )),
-                            PopupMenuButton<String>(
-                              tooltip: 'Video scaling',
-                              icon: const Icon(Icons.aspect_ratio_rounded, color: Colors.white),
-                              onSelected: _setFit,
-                              itemBuilder: (_) => [
-                                for (final mode in ['fit', 'fill', 'zoom'])
-                                  PopupMenuItem(value: mode,
-                                    child: Text('${mode == _fit ? '✓  ' : ''}${mode[0].toUpperCase()}${mode.substring(1)}')),
-                              ],
-                            ),
-                          ]),
-                        ),
-                        const Spacer(),
-                        Container(
-                          margin: const EdgeInsets.fromLTRB(10, 0, 10, 10),
-                          padding: const EdgeInsets.fromLTRB(10, 8, 10, 12),
-                          decoration: BoxDecoration(
-                            color: const Color(0xE8172932),
-                            border: Border.all(color: const Color(0x556EDCD7)),
-                            borderRadius: BorderRadius.circular(20),
-                          ),
-                          child: Column(mainAxisSize: MainAxisSize.min, children: [
-                            SliderTheme(
-                              data: SliderTheme.of(context).copyWith(
-                                activeTrackColor: const Color(0xFF43E2D0),
-                                inactiveTrackColor: const Color(0xFF6B8590),
-                                thumbColor: const Color(0xFF78F1E3),
-                              ),
-                              child: Slider(
-                                min: 0, max: maxMs,
-                                value: (_seekingMs ?? position.inMilliseconds.toDouble()).clamp(0.0, maxMs),
-                                onChanged: ready ? (v) => setState(() => _seekingMs = v) : null,
-                                onChangeEnd: ready ? (v) async {
-                                  setState(() => _seekingMs = null);
-                                  await media.seek(Duration(milliseconds: v.round()));
-                                } : null,
-                              ),
-                            ),
-                            Padding(
-                              padding: const EdgeInsets.symmetric(horizontal: 10),
-                              child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-                                Text(_timestamp(position), style: const TextStyle(color: Colors.white70, fontSize: 12)),
-                                Text(_timestamp(duration), style: const TextStyle(color: Colors.white70, fontSize: 12)),
-                              ]),
-                            ),
-                            const SizedBox(height: 4),
-                            Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
-                              IconButton(
-                                color: Colors.white,
-                                tooltip: 'Rewind 10 seconds',
-                                icon: const Icon(Icons.replay_10_rounded),
-                                onPressed: ready ? () => media.seek(Duration(
-                                  milliseconds: (position.inMilliseconds - 10000).clamp(0, duration.inMilliseconds),
-                                )) : null,
-                              ),
-                              IconButton.filled(
-                                tooltip: current?.isPlaying == true ? 'Pause' : 'Play',
-                                style: IconButton.styleFrom(
-                                  backgroundColor: const Color(0xFF57DDCF),
-                                  foregroundColor: const Color(0xFF12383F),
-                                  minimumSize: const Size(54, 54),
-                                ),
-                                icon: Icon(current?.isPlaying == true ? Icons.pause_rounded : Icons.play_arrow_rounded),
-                                onPressed: ready ? media.toggle : null,
-                              ),
-                              IconButton(
-                                color: Colors.white,
-                                tooltip: 'Forward 10 seconds',
-                                icon: const Icon(Icons.forward_10_rounded),
-                                onPressed: ready ? () => media.seek(Duration(
-                                  milliseconds: (position.inMilliseconds + 10000).clamp(0, duration.inMilliseconds),
-                                )) : null,
-                              ),
-                              PopupMenuButton<double>(
-                                tooltip: 'Playback speed',
-                                enabled: ready,
-                                icon: const Icon(Icons.speed_rounded, color: Colors.white),
-                                onSelected: media.setSpeed,
-                                itemBuilder: (_) => [
-                                  for (final speed in [.5, .75, 1.0, 1.25, 1.5, 2.0])
-                                    PopupMenuItem(value: speed, child: Text('${speed}×')),
-                                ],
-                              ),
-                            ]),
-                            if (media.buffering) const Padding(
-                              padding: EdgeInsets.only(top: 8),
-                              child: LinearProgressIndicator(minHeight: 2),
-                            ),
-                          ]),
-                        ),
-                      ],
+          Row(
+            children: [
+              const WavePearlIcon(icon: Icons.sensors_rounded),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Audio Share',
+                      style: Theme.of(context).textTheme.titleMedium,
                     ),
-                  ),
-                );
-              },
-            ),
+                    Text(detail),
+                  ],
+                ),
+              ),
+            ],
           ),
+          if (!native.running) ...[
+            const SizedBox(height: 10),
+            WavePrimaryButton(title: 'Start Audio Sharing', onPressed: onStart),
+          ],
         ],
       ),
     );
