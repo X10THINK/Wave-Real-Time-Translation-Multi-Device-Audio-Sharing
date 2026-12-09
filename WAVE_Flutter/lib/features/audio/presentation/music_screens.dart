@@ -59,9 +59,6 @@ class _AudioSourceScreenState extends State<AudioSourceScreen> {
         onTap: () => setState(() => selected = AudioSource.deviceAudio),
       ),
       const SizedBox(height: 12),
-      const WaveNote(
-        'After starting Host, imported WAVE Music/Movie streams audio directly. External apps such as Gallery need separate Android playback-capture permission.',
-      ),
     ],
     footer: WavePrimaryButton(
       title: 'Continue',
