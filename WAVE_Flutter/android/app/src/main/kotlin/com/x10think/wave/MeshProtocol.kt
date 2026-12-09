@@ -22,13 +22,39 @@ internal object MeshProtocol {
     const val FRAME_BYTES = 640 // 20 ms, 16 kHz mono 16-bit PCM
     private const val MAX_PAYLOAD = 2048
 
+    // Bluetooth-only capability signal carried in the low 20 bits of a PING
+    // timestamp. The timestamp is rounded down by at most 1.05 ms. Existing
+    // peers still parse the payload as a normal timestamp; new peers can
+    // distinguish an Opus-capable decoder from a PCM-only receiver without
+    // adding a new packet kind or changing the shared LAN packet format.
+    private const val PING_CAPABILITY_BITS = 20
+    private const val PING_CAPABILITY_MASK = (1L shl PING_CAPABILITY_BITS) - 1L
+    private const val PING_OPUS_DECODER_READY = 0x5741FL
+    private const val PING_PCM_ONLY = 0x5043DL
+
+    fun codecCapabilityPingToken(nowNanos: Long, opusDecoderReady: Boolean): Long {
+        val marker = if (opusDecoderReady) PING_OPUS_DECODER_READY else PING_PCM_ONLY
+        return (nowNanos and PING_CAPABILITY_MASK.inv()) or marker
+    }
+
+    /** null means an ordinary/legacy PING; true/false is an explicit Build 32 capability. */
+    fun opusDecoderCapability(token: Long): Boolean? = when (token and PING_CAPABILITY_MASK) {
+        PING_OPUS_DECODER_READY -> true
+        PING_PCM_ONLY -> false
+        else -> null
+    }
+
+    /** Restore the quantized monotonic timestamp before calculating PING/PONG RTT. */
+    fun pingTimestamp(token: Long): Long =
+        if (opusDecoderCapability(token) != null) token and PING_CAPABILITY_MASK.inv() else token
+
     data class Packet(val kind: Int, val data: ByteArray)
     data class Audio(val origin: Long, val sequence: Int, val hops: Int, val capturedAtNs: Long,
                      val playoutDelayMs: Int, val pcm: ByteArray, val codec: Int = 0)
     data class ReceiverControl(val origin: Long, val target: Long, val seq: Int,
                                val action: Int, val gainPercent: Int)
     fun control(origin:Long,target:Long,seq:Int,action:Int,gain:Int):Packet {
-        require(action in 1..6 && gain in 0..100)
+        require(action in 1..7 && gain in 0..100)
         return Packet(REMOTE_CONTROL,ByteBuffer.allocate(26).order(ByteOrder.BIG_ENDIAN)
             .putLong(origin).putLong(target).putInt(seq).put(action.toByte())
             .put(gain.toByte()).putInt(0).array())
@@ -37,7 +63,7 @@ internal object MeshProtocol {
         if(data.size!=26) throw IOException("Malformed receiver control")
         val b=ByteBuffer.wrap(data).order(ByteOrder.BIG_ENDIAN)
         val out=ReceiverControl(b.long,b.long,b.int,b.get().toInt() and 255,b.get().toInt() and 255)
-        if(out.action !in 1..6 || out.gainPercent !in 0..100 ||
+        if(out.action !in 1..7 || out.gainPercent !in 0..100 ||
            (out.action==4 && out.gainPercent !in 0..8) || b.int!=0)
             throw IOException("Invalid receiver control")
         return out
