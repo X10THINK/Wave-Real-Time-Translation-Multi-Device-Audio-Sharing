@@ -39,7 +39,7 @@ class AudioDashboardScreen extends StatelessWidget {
         const SizedBox(height: 22),
         if (item == null) ...[
           WaveGlassCard(
-            colors: const [Color(0xFFFFFFFF), Color(0xFFE0F9F5)],
+            colors: const [Color(0xFF9FEFF8), Color(0xFF27DCD0)],
             child: Column(
               children: [
                 Image.asset(
@@ -71,12 +71,9 @@ class AudioDashboardScreen extends StatelessWidget {
             onPressed: onStart,
           ),
           const SizedBox(height: 20),
-          const WaveNote(
-            'Choose Wi-Fi, Bluetooth or Hotspot first. Then select Host or Receiver.',
-          ),
         ] else ...[
           WaveGlassCard(
-            colors: const [Color(0xFFFFFFFF), Color(0xFFE3FAF7)],
+            colors: const [Color(0xFFB6EEFE), Color(0xFF13D5D0)],
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -165,9 +162,6 @@ class AudioDashboardScreen extends StatelessWidget {
             subtitle: 'Room info, connection and participants',
             icon: Icons.info_outline_rounded,
             onTap: () => onDetails(item),
-          ),
-          const WaveNote(
-            'Session statistics come from native Android transport. Performance and multi-device sync depend on the phone and radio links.',
           ),
         ],
       ],
