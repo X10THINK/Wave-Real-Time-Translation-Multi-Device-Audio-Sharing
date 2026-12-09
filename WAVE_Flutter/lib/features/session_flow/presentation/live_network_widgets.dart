@@ -1,9 +1,7 @@
 import 'dart:async';
-
 import 'package:flutter/services.dart';
 import 'package:flutter/material.dart';
 import 'package:qr_flutter/qr_flutter.dart';
-
 import '../../../core/native/wave_native.dart';
 import '../../../core/theme/wave_theme.dart';
 import '../../../core/ui/wave_widgets.dart';
@@ -11,160 +9,23 @@ import '../../../domain/models/wave_session.dart';
 
 class LiveNetworkPanel extends StatelessWidget {
   final bool showApproval;
-  const LiveNetworkPanel({super.key, this.showApproval = false});
+  final bool showConnectedDevices;
+  const LiveNetworkPanel({
+    super.key,
+    this.showApproval = false,
+    this.showConnectedDevices = true,
+  });
   @override
   Widget build(BuildContext context) {
     final native = WaveNative.instance;
     return AnimatedBuilder(
       animation: native,
       builder: (context, _) {
-        final state = native.state;
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            WaveCapsulePanel(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      const Icon(
-                        Icons.sensors_rounded,
-                        color: WaveColors.deepTeal,
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          native.running
-                              ? 'Native audio network active'
-                              : 'Audio network stopped',
-                          style: const TextStyle(
-                            fontWeight: FontWeight.w800,
-                            color: WaveColors.ink,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    'Peers: ${native.connected}  •  ${native.joined ? 'Joined' : 'Waiting / Hosting'}',
-                    style: const TextStyle(color: WaveColors.muted),
-                  ),
-                  if (native.currentMode == 'bluetooth' &&
-                      state['wifiRadioOn'] == true &&
-                      ((state['underruns'] as num?)?.toInt() ?? 0) > 2)
-                    const Padding(
-                      padding: EdgeInsets.only(top: 8),
-                      child: Text(
-                        'Bluetooth audio is stuttering with Wi-Fi active. Both may compete for 2.4 GHz airtime. If possible, use 5 GHz Wi-Fi and avoid heavy downloads; exact behaviour depends on your phone.',
-                        style: TextStyle(
-                          color: Colors.deepOrange,
-                          fontSize: 12,
-                        ),
-                      ),
-                    ),
-                  if (state['networkMigrating'] == true)
-                    const Text(
-                      'Network changed — reconnecting…',
-                      style: TextStyle(color: Colors.deepOrange),
-                    ),
-                  if ((state['lastDisconnectReason'] ?? '')
-                      .toString()
-                      .isNotEmpty)
-                    const Text(
-                      'Bluetooth connection changed; check status below.',
-                      style: TextStyle(color: Colors.deepOrange),
-                    ),
-                  ExpansionTile(
-                    tilePadding: EdgeInsets.zero,
-                    childrenPadding: EdgeInsets.zero,
-                    initiallyExpanded: false,
-                    title: const Text(
-                      'Connection details',
-                      style: TextStyle(
-                        fontSize: 13,
-                        color: WaveColors.muted,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    children: [
-                      Text(
-                        'Device IP: ${native.localIp.isEmpty ? 'Not available' : native.localIp}',
-                        style: const TextStyle(color: WaveColors.muted),
-                      ),
-                      Text(
-                        'Audio capture: ${native.captureSource}',
-                        style: const TextStyle(color: WaveColors.muted),
-                      ),
-                      Text(
-                        'Packets sent/received: ${state['sent'] ?? 0} / ${state['received'] ?? 0} • relayed: ${state['forwarded'] ?? 0}',
-                        style: const TextStyle(
-                          color: WaveColors.muted,
-                          fontSize: 12,
-                        ),
-                      ),
-                      Text(
-                        'Glitches: ${state['underruns'] ?? 0} • late/dropped: ${state['audioDrops'] ?? 0} • sender drops: ${state['senderDrops'] ?? 0}',
-                        style: const TextStyle(
-                          color: WaveColors.muted,
-                          fontSize: 12,
-                        ),
-                      ),
-                      Text(
-                        'Send queue: ${state['senderQueue'] ?? 0} • tap frames: ${state['mediaPcmFrames'] ?? 0}',
-                        style: const TextStyle(
-                          color: WaveColors.muted,
-                          fontSize: 12,
-                        ),
-                      ),
-                      if (state['clockRttMs'] != null)
-                        Text(
-                          'Clock RTT: ${state['clockRttMs']} ms • playout goal: ${state['targetDelayMs'] ?? '?'} ms',
-                          style: const TextStyle(
-                            color: WaveColors.muted,
-                            fontSize: 12,
-                          ),
-                        ),
-                      Text(
-                        'Clock sync: ${state['clockSynced'] == true ? 'Ready' : 'Waiting'}',
-                        style: const TextStyle(color: WaveColors.muted),
-                      ),
-                      const Text(
-                        'Encrypted group session • WAVE6 / WAVE4',
-                        style: TextStyle(color: WaveColors.muted),
-                      ),
-                      if ((state['lastDisconnectReason'] ?? '')
-                          .toString()
-                          .isNotEmpty)
-                        Text(
-                          'Bluetooth last link event: ${state['lastDisconnectReason']}',
-                          style: const TextStyle(
-                            color: Colors.deepOrange,
-                            fontSize: 12,
-                          ),
-                        ),
-                      if (state['networkMigrating'] == true)
-                        const Text(
-                          'Network changed: reconnecting…',
-                          style: TextStyle(color: Colors.orange),
-                        ),
-                      if (state['hostElectionStatus'] == 'seeking_quorum')
-                        const Text(
-                          'Host lost: seeking quorum…',
-                          style: TextStyle(color: Colors.orange),
-                        ),
-                      if (state['hostTerm'] != null)
-                        Text(
-                          'Host term: ${state['hostTerm']} • Voters: ${state['voterCount'] ?? 0}',
-                          style: const TextStyle(color: WaveColors.muted),
-                        ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-            if (native.peers.isNotEmpty) ...[
+            const ActiveNetworkIssue(),
+            if (showConnectedDevices && native.peers.isNotEmpty) ...[
               const SizedBox(height: 10),
               const WaveLabel('Connected Devices'),
               for (final peer in native.peers)
@@ -175,8 +36,9 @@ class LiveNetworkPanel extends StatelessWidget {
                               peer['address'] ??
                               'Device')
                           .toString(),
-                  subtitle: (peer['ip'] ?? peer['address'] ?? 'Wireless peer')
-                      .toString(),
+                  subtitle:
+                      (peer['ip'] ?? peer['address'] ?? 'Wireless peer')
+                          .toString(),
                   icon: Icons.smartphone_rounded,
                   onTap: null,
                 ),
@@ -196,19 +58,21 @@ class LiveNetworkPanel extends StatelessWidget {
                         children: [
                           Expanded(
                             child: TextButton(
-                              onPressed: () => native.approve(
-                                request['id'].toString(),
-                                false,
-                              ),
+                              onPressed:
+                                  () => native.approve(
+                                    request['id'].toString(),
+                                    false,
+                                  ),
                               child: const Text('Reject'),
                             ),
                           ),
                           Expanded(
                             child: FilledButton(
-                              onPressed: () => native.approve(
-                                request['id'].toString(),
-                                true,
-                              ),
+                              onPressed:
+                                  () => native.approve(
+                                    request['id'].toString(),
+                                    true,
+                                  ),
                               child: const Text('Approve'),
                             ),
                           ),
@@ -223,6 +87,61 @@ class LiveNetworkPanel extends StatelessWidget {
       },
     );
   }
+}
+
+/// Displays real, NEW audio quality issues briefly, not cumulative counters
+/// that stay nonzero forever after an old glitch.
+class ActiveNetworkIssue extends StatefulWidget {
+  const ActiveNetworkIssue({super.key});
+  @override
+  State<ActiveNetworkIssue> createState() => _ActiveNetworkIssueState();
+}
+
+class _ActiveNetworkIssueState extends State<ActiveNetworkIssue> {
+  Timer? _clearTimer;
+  String? issue;
+  String lastDisconnectReason = '';
+
+  @override
+  void initState() {
+    super.initState();
+    final state = WaveNative.instance.state;
+    lastDisconnectReason = (state['lastDisconnectReason'] ?? '').toString();
+    WaveNative.instance.addListener(_refresh);
+  }
+
+  void _refresh() {
+    if (!mounted) return;
+    final native = WaveNative.instance;
+    final state = native.state;
+    final disconnectReason = (state['lastDisconnectReason'] ?? '').toString();
+    String? next;
+    if (state['networkMigrating'] == true) {
+      next = 'Network changed; reconnecting…';
+    } else if (disconnectReason.isNotEmpty &&
+        disconnectReason != lastDisconnectReason) {
+      next = 'Bluetooth link interrupted. Recheck your paired device.';
+    }
+    lastDisconnectReason = disconnectReason;
+    if (next != null && next != issue) {
+      setState(() => issue = next);
+      _clearTimer?.cancel();
+      _clearTimer = Timer(const Duration(seconds: 6), () {
+        if (mounted) setState(() => issue = null);
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _clearTimer?.cancel();
+    WaveNative.instance.removeListener(_refresh);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      issue == null ? const SizedBox.shrink() : WaveNote(issue!);
 }
 
 class HostInviteCard extends StatelessWidget {
@@ -246,94 +165,35 @@ class HostInviteCard extends StatelessWidget {
               future: native.compactInvite(room: session.id),
               builder: (context, compactSnap) {
                 final compact = compactSnap.data ?? '';
-                return WaveCapsulePanel(
-                  child: Column(
-                    children: [
-                      const Text(
-                        'Secure Join Code',
-                        style: TextStyle(color: WaveColors.muted),
-                      ),
-                      const SizedBox(height: 5),
-                      SelectableText(
-                        compact.isEmpty ? 'Preparing…' : compact,
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(
-                          color: WaveColors.ink,
-                          fontWeight: FontWeight.w900,
-                          fontSize: 17,
-                        ),
-                      ),
-                      const SizedBox(height: 5),
-                      Text(
-                        'Room ID: ${session.id}',
-                        style: const TextStyle(
-                          color: WaveColors.muted,
-                          fontSize: 12,
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-                      Container(
-                        decoration: BoxDecoration(
-                          color: Colors.white,
-                          borderRadius: BorderRadius.circular(22),
-                          border: Border.all(color: const Color(0xFFD6EFEB)),
-                        ),
-                        padding: const EdgeInsets.all(12),
-                        child: invite.isEmpty
-                            ? const SizedBox(
-                                width: 175,
-                                height: 175,
-                                child: Center(
-                                  child: CircularProgressIndicator(),
-                                ),
-                              )
-                            : QrImageView(
-                                data: invite,
-                                size: 175,
-                                version: QrVersions.auto,
-                              ),
-                      ),
-                      const SizedBox(height: 8),
-                      Text(
-                        ip.isEmpty
-                            ? 'Nearby discovery / Bluetooth pairing'
-                            : 'Host network: $ip',
-                        style: const TextStyle(
-                          color: WaveColors.muted,
-                          fontSize: 12,
-                        ),
-                      ),
-                      TextButton.icon(
-                        onPressed: compact.isEmpty
-                            ? null
-                            : () {
-                                Clipboard.setData(ClipboardData(text: compact));
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  const SnackBar(
-                                    content: Text('Secure Join Code copied'),
-                                  ),
-                                );
-                              },
-                        icon: const Icon(Icons.copy_rounded),
-                        label: const Text('Copy Join Code'),
-                      ),
-                      TextButton.icon(
-                        onPressed: invite.isEmpty
-                            ? null
-                            : () {
-                                Clipboard.setData(ClipboardData(text: invite));
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  const SnackBar(
-                                    content: Text('QR invitation copied'),
-                                  ),
-                                );
-                              },
-                        icon: const Icon(Icons.qr_code_rounded),
-                        label: const Text('Copy QR invitation'),
-                      ),
-                    ],
+                return Column(children: [
+                  if (session.method == TransferMethod.bluetooth)
+                    TextButton.icon(onPressed: native.makeDiscoverable,
+                      icon: const Icon(Icons.bluetooth_searching), label: const Text('Make host discoverable')),
+                  WaveCapsuleTicket(
+                    code: compact.isEmpty ? 'Preparing…' : compact,
+                    qr: invite.isEmpty
+                      ? const SizedBox(width: 175, height: 175,
+                          child: Center(child: CircularProgressIndicator()))
+                      : QrImageView(data: invite, size: 175,
+                          version: QrVersions.auto),
+                    onCopy: compact.isEmpty ? null : () {
+                      Clipboard.setData(ClipboardData(text: compact));
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('Secure Join Code copied')),
+                      );
+                    },
                   ),
-                );
+                  TextButton.icon(
+                    onPressed: invite.isEmpty ? null : () {
+                      Clipboard.setData(ClipboardData(text: invite));
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('QR invitation copied')),
+                      );
+                    },
+                    icon: const Icon(Icons.qr_code_rounded),
+                    label: const Text('Copy QR invitation'),
+                  ),
+                ]);
               },
             );
           },
@@ -359,13 +219,13 @@ class _BluetoothPeerPickerState extends State<BluetoothPeerPicker> {
     refresh();
   }
 
-  Future<void> refresh() async {
+  Future<void> refresh({bool scan = false}) async {
     setState(() {
       loading = true;
       error = null;
     });
     try {
-      peers = await WaveNative.instance.pairedBluetoothDevices();
+      peers = await WaveNative.instance.pairedBluetoothDevices(scan: scan);
     } catch (e) {
       error = e.toString();
     }
@@ -378,7 +238,7 @@ class _BluetoothPeerPickerState extends State<BluetoothPeerPicker> {
       WaveLabel(
         WaveNative.instance.hosting
             ? 'Paired Bluetooth devices'
-            : 'Select your paired host phone',
+            : 'Select the phone hosting your WAVE room',
       ),
       if (loading) const LinearProgressIndicator(),
       if (error != null)
@@ -386,10 +246,11 @@ class _BluetoothPeerPickerState extends State<BluetoothPeerPicker> {
       for (final p in peers)
         WaveOptionTile(
           title: p['name'] ?? 'Android phone',
-          subtitle: p['address'] ?? '',
+          subtitle: [p['service'], p['address']].whereType<String>().join(' · '),
           icon: Icons.bluetooth_rounded,
           onTap: () async {
             try {
+              waveToast(context, 'Confirm Android pairing if prompted.');
               await WaveNative.instance.connectBluetooth(p['address']!);
               if (context.mounted) waveToast(context, 'Connecting…');
             } catch (e) {
@@ -398,12 +259,9 @@ class _BluetoothPeerPickerState extends State<BluetoothPeerPicker> {
           },
         ),
       TextButton.icon(
-        onPressed: refresh,
-        icon: const Icon(Icons.refresh),
-        label: const Text('Refresh paired devices'),
-      ),
-      const WaveNote(
-        'Pair each listener with the host in Android Bluetooth settings, then connect directly to the host.',
+        onPressed: loading ? WaveNative.instance.cancelBluetoothScan : () => refresh(scan: true),
+        icon: const Icon(Icons.bluetooth_searching),
+        label: Text(loading ? 'Cancel scan' : 'Scan nearby phones'),
       ),
     ],
   );
@@ -481,10 +339,9 @@ class _WaitingForNativeConnectionState
     },
     child: WavePage(
       title: 'Connecting',
-      subtitle: 'Connecting to the host',
+      trailing: const SizedBox(width: 24, height: 24,
+        child: CircularProgressIndicator(strokeWidth: 2.4)),
       children: [
-        const WaveLiquidSignal(label: 'Connecting to host'),
-        const SizedBox(height: 20),
         Text(
           WaveNative.instance.state['joinDenied'] == true
               ? 'The host declined your request or the room is full.'
@@ -498,20 +355,21 @@ class _WaitingForNativeConnectionState
         if (widget.onRetry != null)
           WavePrimaryButton(
             title: 'Retry Connection',
-            onPressed: stopping
-                ? null
-                : () async {
-                    try {
-                      await widget.onRetry!();
-                      if (mounted) setState(() => timedOut = false);
-                    } catch (e) {
-                      if (mounted)
-                        waveToast(
-                          context,
-                          'Connection failed. Check the host and try again.',
-                        );
-                    }
-                  },
+            onPressed:
+                stopping
+                    ? null
+                    : () async {
+                      try {
+                        await widget.onRetry!();
+                        if (mounted) setState(() => timedOut = false);
+                      } catch (e) {
+                        if (mounted)
+                          waveToast(
+                            context,
+                            'Connection failed. Check the host and try again.',
+                          );
+                      }
+                    },
           ),
         const SizedBox(height: 12),
         WavePrimaryButton(
@@ -582,7 +440,8 @@ class _ParticipantControlsSheetState extends State<ParticipantControlsSheet> {
                   final ok = await confirmWaveAction(
                     context,
                     title: 'End this room?',
-                    message: 'This ends the room for everyone. Create a new room to invite only the people you trust.',
+                    message:
+                        'This ends the room for everyone. Create a new room to invite only the people you trust.',
                     confirmLabel: 'End room',
                   );
                   if (ok && context.mounted) {
@@ -598,11 +457,6 @@ class _ParticipantControlsSheetState extends State<ParticipantControlsSheet> {
                 fontSize: 21,
                 color: WaveColors.ink,
               ),
-            ),
-            const SizedBox(height: 5),
-            const Text(
-              'Host controls change WAVE app audio, never system volume. A relay keeps forwarding when its local speaker is paused.',
-              style: TextStyle(color: WaveColors.muted),
             ),
             const SizedBox(height: 18),
             if (devices.isEmpty)
@@ -668,9 +522,10 @@ class _ParticipantControlsSheetState extends State<ParticipantControlsSheet> {
                           children: [
                             Expanded(
                               child: OutlinedButton.icon(
-                                onPressed: valid && !busy.contains(id)
-                                    ? () => send(id, 'PAUSE', 100)
-                                    : null,
+                                onPressed:
+                                    valid && !busy.contains(id)
+                                        ? () => send(id, 'PAUSE', 100)
+                                        : null,
                                 icon: const Icon(Icons.pause_rounded),
                                 label: const Text('Pause'),
                               ),
@@ -678,9 +533,10 @@ class _ParticipantControlsSheetState extends State<ParticipantControlsSheet> {
                             const SizedBox(width: 8),
                             Expanded(
                               child: OutlinedButton.icon(
-                                onPressed: valid && !busy.contains(id)
-                                    ? () => send(id, 'PLAY', 100)
-                                    : null,
+                                onPressed:
+                                    valid && !busy.contains(id)
+                                        ? () => send(id, 'PLAY', 100)
+                                        : null,
                                 icon: const Icon(Icons.play_arrow_rounded),
                                 label: const Text('Play'),
                               ),
@@ -699,12 +555,14 @@ class _ParticipantControlsSheetState extends State<ParticipantControlsSheet> {
                                 min: 0,
                                 max: 100,
                                 divisions: 20,
-                                onChanged: valid
-                                    ? (v) => setState(() => gains[id] = v)
-                                    : null,
-                                onChangeEnd: valid
-                                    ? (v) => send(id, 'GAIN', v.round())
-                                    : null,
+                                onChanged:
+                                    valid
+                                        ? (v) => setState(() => gains[id] = v)
+                                        : null,
+                                onChangeEnd:
+                                    valid
+                                        ? (v) => send(id, 'GAIN', v.round())
+                                        : null,
                               ),
                             ),
                             Text(
@@ -725,9 +583,10 @@ class _ParticipantControlsSheetState extends State<ParticipantControlsSheet> {
                               final confirmed = await confirmWaveAction(
                                 context,
                                 title: 'Remove this listener?',
-                                message: native.currentMode == 'bluetooth'
-                                    ? 'This paired device will be blocked for this room.'
-                                    : 'The listener will disconnect. A shared invitation can still be used to request access.',
+                                message:
+                                    native.currentMode == 'bluetooth'
+                                        ? 'This paired device will be blocked for this room.'
+                                        : 'The listener will disconnect. A shared invitation can still be used to request access.',
                                 confirmLabel: 'Remove',
                               );
                               if (!confirmed || !context.mounted) return;
