@@ -32,7 +32,13 @@ import java.util.concurrent.atomic.AtomicLong
  */
 internal class LanEngine(private val context: Context, private val callback: (Map<String, Any?>) -> Unit) {
     private companion object { const val PORT = 42561; const val MAX_HOPS = 5; const val PREFIX = "WAVE3" }
-    private data class Peer(val address: InetAddress, val id: String, var lastHeard: Long, val hops: Int = 1)
+    private data class Peer(
+        val address: InetAddress,
+        val id: String,
+        var lastHeard: Long,
+        val hops: Int = 1,
+        @Volatile var playoutDelayMs: Int = LanQualityPolicy.WIFI_INITIAL_DELAY_MS,
+    )
     private data class Request(val id: String, val address: InetAddress, val relay: InetAddress?,
                                val createdAt: Long = SystemClock.elapsedRealtime())
     private val main = Handler(Looper.getMainLooper())
@@ -44,12 +50,15 @@ internal class LanEngine(private val context: Context, private val callback: (Ma
     @Volatile private var sourceId = UUID.randomUUID().toString().substring(0, 12)
     private val epoch = SystemClock.elapsedRealtimeNanos()
     private val currentSeq = AtomicInteger(0)
+    @Volatile private var streamOrigin = UUID.randomUUID().mostSignificantBits
+    private val timeline = LanPlaybackTimeline()
+    private val epochLock = Any()
+    private var epochStartedNs = Long.MIN_VALUE
     private val sent = AtomicLong(0)
     private val received = AtomicLong(0)
     private val forwarded = AtomicLong(0)
     private val duplicates = AtomicLong(0)
     private val history = FrameHistory()
-    @Volatile private var lastAudioOrigin: Long? = null
     private val clients = ConcurrentHashMap<String, Peer>()
     private val nearby = ConcurrentHashMap<String, Map<String, String>>()
     private data class Candidate(val address:InetAddress,val hops:Int,var lastSeen:Long)
@@ -78,19 +87,20 @@ internal class LanEngine(private val context: Context, private val callback: (Ma
     private val logs = ArrayDeque<String>()
     private val opus = OpusFrameCodec()
     @Volatile private var opusEnabled = false
-    fun setOpus(enabled:Boolean): Boolean {
-        opusEnabled=enabled && opus.startEncoder()
-        push();return opusEnabled
+    @Synchronized fun setOpus(enabled:Boolean): Boolean {
+        if (enabled) opusEnabled = opus.startEncoder()
+        else { opus.closeEncoder(); opusEnabled = false }
+        push(); return opusEnabled
     }
     // Never encode, encrypt, or send on AudioRecord / Media3 rendering threads.
     private data class QueuedPcm(val pcm:ByteArray,val capturedNs:Long)
-    private val outgoingAudio = LinkedBlockingDeque<QueuedPcm>(8)
+    private val outgoingAudio = LinkedBlockingDeque<QueuedPcm>(6)
     private val droppedSenderFrames=AtomicLong(0)
     private var uplinkThread: Thread? = null
-    private val audio = AudioPipeline(context) { pcm -> queueAudio(pcm) }
-    private fun queueAudio(pcm: ByteArray) {
+    private val audio = AudioPipeline(context, maxQueuedFrames = 16) { pcm, capturedNs -> queueAudio(pcm, capturedNs) }
+    private fun queueAudio(pcm: ByteArray, capturedNs: Long) {
         if(!running.get() || !host)return
-        val item=QueuedPcm(pcm,SystemClock.elapsedRealtimeNanos())
+        val item=QueuedPcm(pcm,capturedNs)
         if(!outgoingAudio.offerLast(item)) {
             outgoingAudio.pollFirst();droppedSenderFrames.incrementAndGet();outgoingAudio.offerLast(item)
         }
@@ -100,7 +110,7 @@ internal class LanEngine(private val context: Context, private val callback: (Ma
             while(running.get()) {
                 val pcm=try {outgoingAudio.poll(200,TimeUnit.MILLISECONDS)}
                     catch (_:InterruptedException) {break} ?: continue
-                if(SystemClock.elapsedRealtimeNanos()-pcm.capturedNs>180_000_000L) {
+                if(SystemClock.elapsedRealtimeNanos()-pcm.capturedNs>150_000_000L) {
                     droppedSenderFrames.incrementAndGet();continue
                 }
                 if(running.get() && host) emitAudio(pcm.pcm,pcm.capturedNs)
@@ -111,20 +121,45 @@ internal class LanEngine(private val context: Context, private val callback: (Ma
      * The receiver jitter buffer drains, then becomes silent. */
     fun stopSharedAudio() {
         check(host && running.get()) { "Only Host can stop shared playback" }
-        WaveInternalMediaTap.setSink(null)
+        WaveInternalMediaTap.detachSink(internalMediaSink)
         outgoingAudio.clear()
         audio.stopCapture()
         audio.releaseInternalMedia()
+        // Preserve room membership while publishing an intentional media pause.
+        setGlobalPlaybackState(false)
         push()
     }
-    fun setInternalMedia(enabled: Boolean) {
+    /** Reset the media timeline before seek/stop: old audio is invalidated. */
+    fun mediaDiscontinuity() {
+        if(!running.get() || !host)return
+        val cutoff = synchronized(epochLock) {
+            outgoingAudio.clear()
+            streamOrigin = UUID.randomUUID().mostSignificantBits
+            currentSeq.set(0)
+            SystemClock.elapsedRealtimeNanos().also { epochStartedNs = it }
+        }
+        val sequence=remoteSeq.incrementAndGet()
+        clients.values.forEach { sendCtrl(it.address,"RCMD",sourceId,"ALL","RRESET","100",sequence.toString(),cutoff.toString()) }
+        push()
+    }
+    private val internalMediaSink: (ByteArray, Long) -> Unit = { pcm, capturedNs ->
+        audio.acceptInternalMedia(pcm, capturedNs)
+    }
+    private val internalMediaSinkAttached: Boolean
+        get() = WaveInternalMediaTap.hasSink(internalMediaSink)
+    @Synchronized fun setInternalMedia(enabled: Boolean) {
         check(host && running.get()) {"Only the active host may share imported media"}
-        WaveInternalMediaTap.setSink(null)
+        // Repeated Play after Pause must NOT flush/recreate the source. Only a
+        // genuine source transition resets the tap and the encoder queue.
+        if(enabled && internalMediaSinkAttached && audio.sourceKind=="internalMedia") return
+        if(!enabled && !internalMediaSinkAttached && audio.sourceKind!="internalMedia") return
+        WaveInternalMediaTap.detachSink(internalMediaSink)
         outgoingAudio.clear()
         if(enabled) {
             audio.useInternalMedia()
-            WaveInternalMediaTap.setSink {pcm -> audio.acceptInternalMedia(pcm)}
+            WaveInternalMediaTap.setSink(internalMediaSink)
         } else audio.releaseInternalMedia()
+        setGlobalPlaybackState(enabled)
         push()
     }
     @Volatile private var socket: DatagramSocket? = null
@@ -146,15 +181,22 @@ internal class LanEngine(private val context: Context, private val callback: (Ma
     private var lastAnnouncementAt = 0L
     @Volatile private var offsetNs: Long? = null
     @Volatile private var syncRttMs: Double = -1.0
+    @Volatile private var lastSyncSampleMs = 0L
+    private val receiverClock = ReceiverClock()
     private var lastSyncAt = 0L
     private var lastJoinAt = 0L
     private var lastBeatAt = 0L
-    private var targetDelayMs = 280
+    @Volatile private var hotspotMode = false
+    @Volatile private var targetDelayMs = LanQualityPolicy.WIFI_INITIAL_DELAY_MS
+    @Volatile private var receivedDelayMs = LanQualityPolicy.WIFI_INITIAL_DELAY_MS
+    private val minimumPlayoutDelayMs: Int
+        get() = if (hotspotMode) LanQualityPolicy.HOTSPOT_MIN_DELAY_MS
+                else LanQualityPolicy.WIFI_MIN_DELAY_MS
     @Volatile private var lastLocalIp: String = ""
     @Volatile private var networkMigrating = false
     @Volatile private var lastAddressCheckAt = 0L
     private data class QualitySample(val atMs: Long, val totalGlitches: Int,
-                                     val newGlitches: Int, val rttMs: Double)
+                                     val newGlitches: Int, val rttMs: Double, val badReports: Int = 0)
     private val lastRemoteCommand = java.util.concurrent.atomic.AtomicLong(-1L)
     private val remoteSeq = AtomicLong(0L)
     @Volatile private var speakerRole = 0
@@ -193,6 +235,10 @@ internal class LanEngine(private val context: Context, private val callback: (Ma
 
     @Volatile private var globalPlaybackPaused=false
     private var lastPlaybackAnnounced=0L
+    private var lastPlaybackRecoveryAtMs=0L
+    private var playbackRecoveryAttempts=0
+    private var firstAudioFailureReported = false
+    private var lastPeerIsolationHintAt = 0L
     fun setGlobalPlaybackState(playing:Boolean) {
         check(host && running.get()) { "Only Host may change shared playback" }
         globalPlaybackPaused=!playing
@@ -212,7 +258,7 @@ internal class LanEngine(private val context: Context, private val callback: (Ma
     @Volatile private var lastQualitySent=0L
     @Volatile private var lastQualityAdjust=0L
 
-    @Synchronized fun start(roomCode: String, sessionName: String, isHost: Boolean, approval: Boolean, maxUsers: Int, invite: String, userName:String="Listener") {
+    @Synchronized fun start(roomCode: String, sessionName: String, isHost: Boolean, approval: Boolean, maxUsers: Int, invite: String, userName:String="Listener", isHotspot:Boolean=false) {
         check(!running.get()) { "Another LAN session is already active" }
         val normalized = roomCode.trim().uppercase()
         require(normalized.matches(Regex("[A-Z0-9-]{4,12}"))) { "Room code must be 4-12 letters, numbers or hyphens" }
@@ -231,8 +277,16 @@ internal class LanEngine(private val context: Context, private val callback: (Ma
         admissionRoutes.clear();names.clear();desired.clear();relayedLastSeen.clear();parentAttemptAt=0L
         title = sessionName.take(70).ifBlank { "WAVE Room" }
         host = isHost
+        hotspotMode = isHotspot
+        targetDelayMs = if (hotspotMode) LanQualityPolicy.HOTSPOT_INITIAL_DELAY_MS
+                        else LanQualityPolicy.WIFI_INITIAL_DELAY_MS
+        receivedDelayMs = targetDelayMs
+        // Keep the original PCM-first compatibility default. MediaCodec Opus
+        // remains optional and is not enabled without participant capability agreement.
+        opus.close()
+        opusEnabled = false
         requireApproval = approval
-        capacity = maxUsers.coerceIn(1,100)
+        capacity = maxUsers.coerceIn(1, if(isHotspot) 8 else 10)
         hostId = if (host) sourceId else ""
         hopCount = if (host) 0 else 99
         parent = null
@@ -245,23 +299,34 @@ internal class LanEngine(private val context: Context, private val callback: (Ma
         lastJoinAt = 0
         lastBeatAt = 0
         lastSyncAt = 0
+        receiverClock.clear()
         joinDenied = false
         lastRemoteCommand.set(-1L); remoteSeq.set(0L);speakerRole=0
         captionCounter.set(0L); captionInbox.clear(); lastCaption=null
         globalPlaybackPaused=false;lastPlaybackAnnounced=0L
+        lastPlaybackRecoveryAtMs=0L;playbackRecoveryAttempts=0
+        firstAudioFailureReported = false
+        lastPeerIsolationHintAt = 0L
+        audio.beginSession()
         audio.playbackEnabled=true;audio.volume=.8f
         audio.sessionPlaybackEnabled=true
         audio.hostPlaybackEnabled=true;audio.hostVolume=1.0f
         offsetNs = if (host) 0L else null
         syncRttMs = -1.0
+        lastSyncSampleMs = 0L
+        targetDelayMs = if (hotspotMode) LanQualityPolicy.HOTSPOT_INITIAL_DELAY_MS
+                        else LanQualityPolicy.WIFI_INITIAL_DELAY_MS
+        receivedDelayMs = targetDelayMs
+        audio.decodedFrames.set(0)
         approved.clear();pending.clear();clients.clear();history.clear();nearby.clear();candidates.clear()
         memberAddresses.clear(); approvedRoster.clear(); frozenVoters=null
         lastHostView = SystemClock.elapsedRealtime()
         lastElectionAttempt=0; lastViewSent=0; electionInProgress=false
         takeoverTerm=context.getSharedPreferences("wave_elections",Context.MODE_PRIVATE).getLong(normalized,0)
         election=LeaderElection(sourceId,takeoverTerm)
-        currentSeq.set(0);sent.set(0);received.set(0);forwarded.set(0);duplicates.set(0)
-        lastAudioOrigin=null
+        currentSeq.set(0);streamOrigin=UUID.randomUUID().mostSignificantBits;timeline.clear()
+        epochStartedNs = Long.MIN_VALUE
+        sent.set(0);received.set(0);forwarded.set(0);duplicates.set(0)
         audio.droppedPlayback.set(0);audio.latePlayback.set(0);audio.underruns.set(0)
         joined.set(host)
         try { if (!host) audio.startPlayback() }
@@ -282,9 +347,17 @@ internal class LanEngine(private val context: Context, private val callback: (Ma
         log("${if(host) "Host ready" else "Receiver waiting"} on $normalized")
     }
 
+    @Synchronized fun leaveRoom() {
+        if (running.get()) {
+            if (host) clients.values.forEach { sendCtrl(it.address, "END_ROOM", hostId) }
+            else parent?.let { sendCtrl(it, "LEAVE") }
+        }
+        stop()
+    }
+
     @Synchronized fun stop() {
         if (!running.getAndSet(false)) return
-        WaveInternalMediaTap.setSink(null)
+        WaveInternalMediaTap.detachSink(internalMediaSink)
         outgoingAudio.clear()
         droppedSenderFrames.set(0)
         uplinkThread?.interrupt();uplinkThread=null
@@ -317,6 +390,7 @@ internal class LanEngine(private val context: Context, private val callback: (Ma
         joinDenied = false
         history.clear() // Fresh stream after a denial or a new parent.
         offsetNs = null // Re-sync to Host before using its timestamps.
+        lastSyncSampleMs = 0L
         lastJoinAt = 0
         joined.set(false)
         sendCtrl(ip,"JOIN",displayName)
@@ -333,7 +407,7 @@ internal class LanEngine(private val context: Context, private val callback: (Ma
             approvedRoster.add(id); memberAddresses[id] = req.address
             val endpoint = req.relay ?: req.address
             if (req.relay == null) {
-                clients[id] = Peer(req.address,id,SystemClock.elapsedRealtime())
+                clients[id] = Peer(req.address,id,SystemClock.elapsedRealtime(), playoutDelayMs = initialPeerDelayMs())
                 sendCtrl(req.address,"OK",sourceId,"0",hostAddress?.hostAddress.orEmpty(),title)
             } else {
                 relayedLastSeen[id]=SystemClock.elapsedRealtime()
@@ -373,7 +447,7 @@ internal class LanEngine(private val context: Context, private val callback: (Ma
                         hostAddress=newIp.takeIf {it.isNotBlank()}?.let {InetAddress.getByName(it)}
                         lastViewSent=0L;lastAnnouncementAt=0L
                     } else {
-                        parent=null;parentId="";joined.set(false);offsetNs=null
+                        parent=null;parentId="";joined.set(false);receiverClock.clear();audio.resetPlaybackStream();offsetNs=null;lastSyncSampleMs=0L
                         lastJoinAt=0;nearby.clear();history.clear()
                     }
                     log("LAN address moved $previous -> $newIp. Re-discovering peers")
@@ -381,21 +455,49 @@ internal class LanEngine(private val context: Context, private val callback: (Ma
                 if(networkMigrating && (host || joined.get())) networkMigrating=false
                 lastAddressCheckAt=now
             }
+            if (!host && !joined.get() && now - lastJoinAt >= 10_000L &&
+                candidates.isEmpty() && now - lastPeerIsolationHintAt >= 30_000L) {
+                lastPeerIsolationHintAt = now
+                log("No local WAVE peer discovered. This Wi-Fi may block device-to-device traffic (AP/client isolation); use a private Wi-Fi or Host Hotspot.")
+            }
+            if (!host && joined.get() && !audio.isPlaybackRunning && playbackRecoveryAttempts < 3 &&
+                now - lastPlaybackRecoveryAtMs >= 3_000L) {
+                lastPlaybackRecoveryAtMs = now
+                playbackRecoveryAttempts++
+                try {
+                    audio.recoverPlayback()
+                    log("LAN receiver audio output recovered (attempt $playbackRecoveryAttempts)")
+                } catch (failure: Exception) {
+                    log("LAN receiver audio recovery failed: ${failure.message}")
+                }
+            }
+            if (!host && joined.get() && audio.recoverFirstAudioTimeout(now)) {
+                receiverClock.clear()
+                offsetNs = null
+                lastSyncAt = 0L
+                log("LAN receiver has no first audio frame; re-priming local clock and playback")
+            } else if (!host && joined.get() && audio.recoverNetworkStall(now)) {
+                receiverClock.clear()
+                offsetNs = null
+                lastSyncAt = 0L
+                log("LAN audio stalled; refreshing clock and playout timeline")
+            }
+            if (!host && joined.get() && audio.hasReceivedFirstAudio()) {
+                firstAudioFailureReported = false
+            } else if (!host && joined.get() && audio.firstAudioRecoveryCount() >= 3 && !firstAudioFailureReported) {
+                firstAudioFailureReported = true
+                log("Receiver is connected but has no first audio after three local recovery attempts. Check Host playback, room source and this phone's output route.")
+            }
             if(!host && joined.get() && now-lastQualitySent>2000L) {
                 hostAddress?.let{sendCtrl(it,"QUALITY",audio.latePlayback.get().toString(),
-                    audio.underruns.get().toString(),syncRttMs.toString())}
+                    audio.underruns.get().toString(),syncRttMs.toString(),audio.jitterMs.toString())}
                 lastQualitySent=now
             }
-            if(host && now-lastQualityAdjust>3000L) {
-                val reports=receiverQuality.values.filter{now-it.atMs<7000L}
-                // V4 stored the delta as if it were the total, so the delay could
-                // rise monotonically even after loss stopped. Use actual cumulative
-                // counters and permit slow recovery toward an initial target.
-                if(reports.isNotEmpty()) {
-                    val unstable=reports.any { it.newGlitches>2 || it.rttMs>350.0 }
-                    targetDelayMs=if(unstable)(targetDelayMs+20).coerceAtMost(480)
-                                  else (targetDelayMs-10).coerceAtLeast(180)
-                }
+            if (host && now-lastQualityAdjust>3000L) {
+                // Keep the legacy summary diagnostic representative only. It is
+                // never used as a shared playout target; each Peer owns its delay.
+                val activeDelays = clients.values.map { it.playoutDelayMs }
+                if (activeDelays.isNotEmpty()) targetDelayMs = activeDelays.average().toInt()
                 lastQualityAdjust=now
             }
             if (host || joined.get()) {
@@ -443,10 +545,10 @@ internal class LanEngine(private val context: Context, private val callback: (Ma
                         .minWithOrNull(compareBy<Candidate>{it.hops}.thenBy{it.address.hostAddress})
                     if (alternative != null) parent=alternative.address
                     history.clear()
-                    offsetNs=null
+                    receiverClock.clear();audio.resetPlaybackStream();offsetNs=null;lastSyncSampleMs=0L
                     lastJoinAt=0L
                 }
-                if (joined.get() && hostAddress != null && now-lastSyncAt>1800L) {
+                if (joined.get() && hostAddress != null && now-lastSyncAt > (if (offsetNs == null) 400L else 1800L)) {
                     val t1=SystemClock.elapsedRealtimeNanos()
                     hostAddress?.let { sendCtrl(it,"SYNC",sourceId,t1.toString()) }
                     lastSyncAt=now
@@ -545,9 +647,9 @@ internal class LanEngine(private val context: Context, private val callback: (Ma
                 val gain=p.getOrNull(7)?.toIntOrNull()?:return
                 val sequence=p.getOrNull(8)?.toLongOrNull()?:return
                 if(origin!=hostId || gain !in 0..100 || sequence<=lastRemoteCommand.get())return
-                if(op !in setOf("PLAY","PAUSE","GAIN","ROLE","SPLAY","SPAUSE"))return
+                if(op !in setOf("PLAY","PAUSE","GAIN","ROLE","SPLAY","SPAUSE","RRESET"))return
                 if(op=="ROLE" && gain !in 0..8)return
-                if((op=="SPLAY" || op=="SPAUSE") && target!="ALL")return
+                if((op=="SPLAY" || op=="SPAUSE" || op=="RRESET") && target!="ALL")return
                 lastRemoteCommand.set(sequence)
                 if(target==sourceId || target=="ALL") {
                     when(op) {
@@ -557,13 +659,21 @@ internal class LanEngine(private val context: Context, private val callback: (Ma
                         "ROLE" -> speakerRole=gain
                         "SPLAY" -> {globalPlaybackPaused=false;audio.sessionPlaybackEnabled=true}
                         "SPAUSE" -> {globalPlaybackPaused=true;audio.sessionPlaybackEnabled=false}
+                        "RRESET" -> {
+                            val cutoff = p.getOrNull(9)?.toLongOrNull()
+                            if (cutoff == null || timeline.resetAt(cutoff)) {
+                                history.clear();audio.resetPlaybackStream();opus.closeDecoder()
+                            }
+                        }
                     }
                     push()
                 }
                 // Do not let local pause/volume changes interrupt forwarding.
                 clients.values.forEach {child->
                     if(child.address!=sender)
-                        sendCtrl(child.address,"RCMD",origin,target,op,gain.toString(),sequence.toString())
+                        if (op == "RRESET" && p.size > 9)
+                            sendCtrl(child.address,"RCMD",origin,target,op,gain.toString(),sequence.toString(),p[9])
+                        else sendCtrl(child.address,"RCMD",origin,target,op,gain.toString(),sequence.toString())
                 }
             }
             "VIEW" -> {
@@ -588,13 +698,27 @@ internal class LanEngine(private val context: Context, private val callback: (Ma
                 persistTerm(remoteTerm)
             }
             "QUALITY" -> if(host && (senderId in approvedRoster)) {
+                val peer = clients[senderId] ?: return
+                if (peer.address != sender) return
                 val late=p.getOrNull(4)?.toLongOrNull()?:return
                 val underruns=p.getOrNull(5)?.toLongOrNull()?:return
                 val count=((late+underruns).coerceAtMost(1_000_000L)).toInt()
-                val previous=receiverQuality[senderId]?.totalGlitches ?: count
-                val recentLoss=if(count>=previous) count-previous else 0
                 val rtt=p.getOrNull(6)?.toDoubleOrNull() ?: -1.0
-                receiverQuality[senderId]=QualitySample(now,count,recentLoss,rtt)
+                val jitter = p.getOrNull(7)?.toDoubleOrNull() ?: 0.0
+                val previous = receiverQuality[senderId]
+                val recentLoss=(count-(previous?.totalGlitches ?: 0)).coerceAtLeast(0)
+                val unstable = recentLoss > 2 || jitter > 35 || rtt > 180
+                val streak = if (unstable) ((previous?.badReports ?: 0) + 1).coerceAtMost(3) else 0
+                receiverQuality[senderId] = QualitySample(now,count,recentLoss,rtt,streak)
+                // One receiver's quality report changes only that receiver's
+                // next packet target. Healthy peers keep their own playout clock.
+                peer.playoutDelayMs = LanQualityPolicy.nextDelay(
+                    currentMs=peer.playoutDelayMs,
+                    hasFreshReport=true,
+                    maxNewGlitches=recentLoss,
+                    maxRttMs=if (jitter > 35 && rtt < 181) 181.0 else rtt,
+                    minimumDelayMs=minimumPlayoutDelayMs,
+                )
             }
             "VOTE_REQ" -> {
                 val requestedTerm=p.getOrNull(4)?.toLongOrNull()?:return
@@ -627,7 +751,7 @@ internal class LanEngine(private val context: Context, private val callback: (Ma
                     hopCount=1;lastJoinAt=0;lastUpstream=now;lastHostView=now
                     history.clear();audio.resetPlaybackStream();opus.closeDecoder()
                     lastRemoteCommand.set(-1L);audio.hostPlaybackEnabled=true;audio.hostVolume=1f;globalPlaybackPaused=false;audio.sessionPlaybackEnabled=true
-                    lastAudioOrigin=null;offsetNs=null;clients.clear()
+                    timeline.clear();receiverClock.clear();audio.resetPlaybackStream();offsetNs=null;lastSyncSampleMs=0L;clients.clear()
                     log("Host changed to $senderId; rejoining same room")
                 }
             }
@@ -691,14 +815,16 @@ internal class LanEngine(private val context: Context, private val callback: (Ma
                         sendCtrl(route.child,"ALLOW",id,ip)
                         return
                     }
-                    clients[id]=Peer(address,id,now,hopCount+1)
+                    clients[id]=Peer(address,id,now,hopCount+1, initialPeerDelayMs())
                     sendCtrl(address,"OK",hostId,hopCount.toString(),hostAddress?.hostAddress.orEmpty(),title)
                     log("New relay listener $id")
                 }
             }
             "OK" -> if(!host && sender==parent) {
                 parentId=senderId
-                hostId=p.getOrNull(4)?:senderId
+                val admittedHost = p.getOrNull(4) ?: senderId
+                if (admittedHost != hostId) timeline.clear()
+                hostId=admittedHost
                 hopCount=(p.getOrNull(5)?.toIntOrNull()?:0)+1
                 hostAddress=p.getOrNull(6)?.takeIf { it.isNotBlank() }?.let { InetAddress.getByName(it) }
                 title=p.getOrNull(7)?.take(70)?.ifBlank{"WAVE Room"}?:title
@@ -742,10 +868,17 @@ internal class LanEngine(private val context: Context, private val callback: (Ma
                 val t2=p.getOrNull(6)?.toLongOrNull()?:return
                 val t3=p.getOrNull(7)?.toLongOrNull()?:return
                 val estimate=ClockMath.estimate(t1,t2,t3,SystemClock.elapsedRealtimeNanos())?:return
-                if (offsetNs==null || estimate.rttNanos/1e6 < syncRttMs*1.5 || syncRttMs < 0) {
-                    offsetNs= if(offsetNs==null) estimate.offsetNanos else (offsetNs!!*3 + estimate.offsetNanos)/4
-                    syncRttMs=estimate.rttNanos/1e6
+                val sampleNow=SystemClock.elapsedRealtime()
+                val time = SystemClock.elapsedRealtimeNanos()
+                if (receiverClock.update(time, estimate)) {
+                    offsetNs = receiverClock.at(time)
+                    syncRttMs = estimate.rttNanos / 1e6
+                    lastSyncSampleMs = sampleNow
                 }
+            }
+            "END_ROOM" -> if (!host && joined.get() && sender == parent && senderId == parentId && p.getOrNull(4) == hostId) {
+                clients.values.forEach { sendCtrl(it.address, "END_ROOM", hostId) }
+                stop()
             }
             "LEAVE" -> {
                 if (clients[senderId]?.address == sender) {
@@ -760,20 +893,33 @@ internal class LanEngine(private val context: Context, private val callback: (Ma
         if(!joined.get() || host || sender != parent) return
         val frame=MeshProtocol.parseAudio(packet.data)
         if(frame.hops>MAX_HOPS) return
-        if(hostId.isNotBlank() && frame.origin != hostId.hashCode().toLong()) return
-        if(lastAudioOrigin!=frame.origin) {
-            lastAudioOrigin=frame.origin
-            history.clear();audio.resetPlaybackStream();opus.closeDecoder()
+        // Source epochs change on seeks. Trust only authenticated packets from
+        // our admitted upstream parent, not arbitrary LAN addresses.
+        when (timeline.accept(frame.origin, frame.capturedAtNs)) {
+            LanPlaybackTimeline.Frame.DROP -> return
+            LanPlaybackTimeline.Frame.SWITCH -> { history.clear();audio.resetPlaybackStream();opus.closeDecoder() }
+            LanPlaybackTimeline.Frame.KEEP -> Unit
         }
         if(!history.firstTime(frame.origin,frame.sequence)) { duplicates.incrementAndGet();return }
         lastUpstream=SystemClock.elapsedRealtime()
         received.incrementAndGet()
-        val offset=offsetNs
-        val deadline=if(offset!=null) ClockMath.receiverDeadline(frame.capturedAtNs,frame.playoutDelayMs,offset)
-            else SystemClock.elapsedRealtimeNanos()+160_000_000L
-        val pcm=if(frame.codec==1){if(opus.startDecoder()) opus.decode(frame.pcm) else null}else frame.pcm
-        if(pcm!=null)audio.enqueue(frame.sequence,pcm,deadline)
+        val offset = receiverClock.at(SystemClock.elapsedRealtimeNanos())
+        receivedDelayMs = frame.playoutDelayMs
+        if (offset != null) {
+            val deadline = ClockMath.receiverDeadline(frame.capturedAtNs, frame.playoutDelayMs, offset)
+            val pcm = if (frame.codec == 1) {
+                if (opus.startDecoder()) opus.decode(frame.pcm) else null
+            } else frame.pcm
+            if (pcm != null) audio.enqueue(frame.sequence, pcm, deadline)
+        } else {
+            offsetNs = null
+        }
         if(frame.hops<MAX_HOPS && clients.isNotEmpty()) {
+            // A LAN relay forwards the already scheduled upstream frame without
+            // rewriting its source clock. Direct Host peers receive independent
+            // targets in sendAudioFrame(); relay-child route timing remains tied
+            // to the relay's upstream schedule until the packet protocol carries
+            // a source-timeline mode bit.
             val onwards=MeshProtocol.audio(frame.origin,frame.sequence,frame.hops+1,
                 frame.capturedAtNs,frame.playoutDelayMs,frame.pcm,frame.codec)
             sendAudio(onwards,exclude=sender)
@@ -782,29 +928,57 @@ internal class LanEngine(private val context: Context, private val callback: (Ma
 
     private fun emitAudio(pcm: ByteArray,capturedNs:Long) {
         if (!running.get() || !host) return
-        val seq=currentSeq.getAndIncrement()
+        val (origin, seq) = synchronized(epochLock) {
+            if (capturedNs < epochStartedNs) return
+            streamOrigin to currentSeq.getAndIncrement()
+        }
         val encoded=if(opusEnabled) opus.encode(pcm) else null
-        val packet=MeshProtocol.audio(sourceId.hashCode().toLong(),seq,0,
-            capturedNs,targetDelayMs,encoded ?: pcm,
+        sendAudioFrame(origin, seq, 0, capturedNs, encoded ?: pcm,
             if(encoded==null) 0 else 1)
-        sendAudio(packet)
     }
 
-    private fun sendAudio(packet: MeshProtocol.Packet, exclude: InetAddress?=null) {
-        // Encrypt ONCE per unique frame, not once per receiver. All members of
-        // this room already share the same group key; this is the SAME signed
-        // packet addressed to different clients (no new nonce reuse across
-        // different plaintexts). Avoid frame-rate crypto/GC scaling with N.
+    /** One encoded source frame, independently scheduled for each immediate peer. */
+    private fun sendAudioFrame(
+        origin: Long,
+        sequence: Int,
+        hops: Int,
+        sourceDeadlineNs: Long,
+        payload: ByteArray,
+        codec: Int,
+        exclude: InetAddress? = null,
+    ) {
         if (!running.get()) return
-        val bytes=ByteArrayOutputStream().also { MeshProtocol.write(DataOutputStream(it),packet) }.toByteArray()
-        val sealed=crypto?.seal(bytes) ?: return
-        clients.values.forEach { client ->
-            if(client.address!=exclude){
-                sendEncrypted(sealed,client.address)
-                if(host)sent.incrementAndGet() else forwarded.incrementAndGet()
+        clients.values.forEach { peer ->
+            if (peer.address == exclude) return@forEach
+            val delay = peer.playoutDelayMs.coerceIn(minimumPlayoutDelayMs, LanQualityPolicy.MAX_DELAY_MS)
+            val captured = if (audio.sourceKind == "internalMedia")
+                sourceDeadlineNs - delay * 1_000_000L else sourceDeadlineNs
+            val packet = MeshProtocol.audio(origin, sequence, hops, captured, delay, payload, codec)
+            val bytes = ByteArrayOutputStream().also {
+                MeshProtocol.write(DataOutputStream(it), packet)
+            }.toByteArray()
+            val sealed = crypto?.seal(bytes) ?: return@forEach
+            sendEncrypted(sealed, peer.address)
+            if (host) sent.incrementAndGet() else forwarded.incrementAndGet()
+        }
+    }
+
+    private fun sendAudio(packet: MeshProtocol.Packet, exclude: InetAddress? = null) {
+        if (!running.get()) return
+        val bytes = ByteArrayOutputStream().also {
+            MeshProtocol.write(DataOutputStream(it), packet)
+        }.toByteArray()
+        val sealed = crypto?.seal(bytes) ?: return
+        clients.values.forEach { peer ->
+            if (peer.address != exclude) {
+                sendEncrypted(sealed, peer.address)
+                if (host) sent.incrementAndGet() else forwarded.incrementAndGet()
             }
         }
     }
+
+    private fun initialPeerDelayMs(): Int = if (hotspotMode)
+        LanQualityPolicy.HOTSPOT_INITIAL_DELAY_MS else LanQualityPolicy.WIFI_INITIAL_DELAY_MS
 
     private fun sendAnnouncement() {
         val ip=findLanIp() ?: return
@@ -866,14 +1040,35 @@ internal class LanEngine(private val context: Context, private val callback: (Ma
                         addresses.add(preference to addr.hostAddress)
                 }
             }
+            val previous=lastLocalIp
+            if(previous.isNotEmpty() && addresses.any { it.second==previous }) return previous
             return addresses.minWithOrNull(compareBy<Pair<Int,String>> { it.first }
                 .thenBy { if(it.second.startsWith("192.168."))0 else 1 })?.second
         } catch (_:Exception) { return null }
     }
 
-    fun setMic(enabled:Boolean){check(host && running.get());if(enabled){WaveInternalMediaTap.setSink(null);outgoingAudio.clear();audio.startCapture();setGlobalPlaybackState(true)}else audio.stopCapture();push()}
-    fun setDeviceAudio(projection:MediaProjection){check(host && running.get());WaveInternalMediaTap.setSink(null);outgoingAudio.clear();audio.startDeviceAudio(projection);setGlobalPlaybackState(true);push()}
-    fun setTargetDelay(ms:Int){require(ms in 160..600);targetDelayMs=ms;push()}
+    fun setMic(enabled:Boolean) {
+        check(host && running.get())
+        if (enabled) {
+            WaveInternalMediaTap.detachSink(internalMediaSink)
+            outgoingAudio.clear()
+            audio.startCapture()
+            setGlobalPlaybackState(true)
+        } else {
+            audio.stopCapture()
+            setGlobalPlaybackState(false)
+        }
+        push()
+    }
+    fun setDeviceAudio(projection:MediaProjection){check(host && running.get());WaveInternalMediaTap.detachSink(internalMediaSink);outgoingAudio.clear();audio.startDeviceAudio(projection);setGlobalPlaybackState(true);push()}
+    fun setTargetDelay(ms:Int){
+        require(ms in minimumPlayoutDelayMs..600)
+        targetDelayMs=ms
+        // This is an explicit Host-wide manual override, not an adaptive
+        // response to one Receiver's quality report.
+        if (host) clients.values.forEach { it.playoutDelayMs = ms }
+        push()
+    }
     fun setPlayback(enabled:Boolean,volume:Double){audio.playbackEnabled=enabled;audio.volume=volume.toFloat();push()}
     /** Publish fixed-size voter view: Host plus up to 4 admitted members. Dynamic
      * membership still needs a joint-consensus protocol for full split-brain safety.
@@ -914,7 +1109,7 @@ internal class LanEngine(private val context: Context, private val callback: (Ma
         if(host || !running.get())return
         // The original mic/movie source is NOT recoverable after phone loss.
         audio.stopAll(); history.clear(); currentSeq.set(0)
-        host=true; joined.set(true);hostId=sourceId;hopCount=0;parent=null;parentId=""
+        host=true; opusEnabled=false; joined.set(true);hostId=sourceId;hopCount=0;parent=null;parentId=""
         hostAddress=findLanIp()?.let { InetAddress.getByName(it) }
         hostAddress?.let { memberAddresses[sourceId]=it }
         offsetNs=0L;takeoverTerm=term;lastHostView=SystemClock.elapsedRealtime()
@@ -935,7 +1130,7 @@ internal class LanEngine(private val context: Context, private val callback: (Ma
     fun state():Map<String,Any?> = mapOf(
         "running" to running.get(),"host" to host,"room" to room,"joined" to joined.get(),
         "sessionName" to title,"capacity" to capacity,"approval" to requireApproval,
-        "connected" to clients.size,"peers" to clients.values.map { mapOf("id" to it.id,"ip" to it.address.hostAddress,"hops" to it.hops,"name" to (names[it.id]?:"Listener"),"gain" to (desired[it.id]?.get("GAIN")),"role" to (desired[it.id]?.get("ROLE"))) },
+        "connected" to clients.size,"peers" to clients.values.map { mapOf("id" to it.id,"ip" to it.address.hostAddress,"hops" to it.hops,"name" to (names[it.id]?:"Listener"),"gain" to (desired[it.id]?.get("GAIN")),"role" to (desired[it.id]?.get("ROLE")),"playoutDelayMs" to it.playoutDelayMs) },
         "pending" to pending.values.map{mapOf("id" to it.id,"ip" to it.address.hostAddress,"name" to (names[it.id]?:"Listener"))},
         "localIp" to (findLanIp()?:""),"hostIp" to (hostAddress?.hostAddress?:""),
         "parentIp" to (parent?.hostAddress?:""),"joinDenied" to joinDenied,
@@ -944,12 +1139,48 @@ internal class LanEngine(private val context: Context, private val callback: (Ma
         "hostElectionStatus" to (if(electionInProgress) "seeking_quorum" else if(host) "host" else "follower"),
         "voterCount" to (election?.voters?.size ?: 0),
         "capturing" to audio.isCapturing,"captureSource" to audio.sourceKind,
+            "estimatedOutputDeadlineErrorMs" to audio.outputErrorMs, "outputRouteType" to audio.outputRoute,
+        "outputRouteChangeCount" to audio.routeChangeCount.get(),
+        "firstAudioReceived" to audio.hasReceivedFirstAudio(),
+        "firstAudioRecoveryAttempts" to audio.firstAudioRecoveryCount(),
+            "arrivalJitterMs" to audio.jitterMs, "sequenceGaps" to audio.sequenceGaps.get(),
+            "playoutQueueDepth" to audio.queueDepth,
+            "receiverClock" to receiverClock.diagnostics(SystemClock.elapsedRealtimeNanos()),
             "senderQueue" to outgoingAudio.size,"senderDrops" to droppedSenderFrames.get(),
             "mediaPcmFrames" to WaveInternalMediaTap.frameCount(),
+            "mediaTapQueueDepth" to WaveInternalMediaTap.pendingBufferCount(),
+            "mediaTapInputDrops" to WaveInternalMediaTap.droppedInputBuffers(),
+            "mediaTapStaleDrops" to WaveInternalMediaTap.staleInputBuffers(),
+            "mediaTapProcessedBuffers" to WaveInternalMediaTap.processedInputBuffers(),
+            "mediaTapPeakQueueDepth" to WaveInternalMediaTap.peakInputQueueDepth(),
+            "mediaTapMaxQueueAgeMs" to WaveInternalMediaTap.maxInputQueueAgeMs(),
         "sent" to sent.get(),"received" to received.get(),"forwarded" to forwarded.get(),
-        "duplicates" to duplicates.get(),"audioDrops" to audio.droppedPlayback.get(),
+        "duplicates" to duplicates.get(),
+        "receiverQueueDepth" to audio.pendingFrames,
+        "receiverQueueCapacityFrames" to audio.queueCapacityFrames,
+        "audioDrops" to (audio.droppedPlayback.get()+audio.latePlayback.get()),
+        "lateAudioFrames" to audio.latePlayback.get(),
         "underruns" to audio.underruns.get(),"clockSynced" to (offsetNs!=null),"clockRttMs" to syncRttMs,
-        "targetDelayMs" to targetDelayMs,"opusEnabled" to opusEnabled,"playbackEnabled" to audio.playbackEnabled,"hostPlaybackEnabled" to audio.hostPlaybackEnabled,
+        "networkMode" to if (hotspotMode) "hotspot" else "wifi",
+        "minimumPlayoutDelayMs" to minimumPlayoutDelayMs,
+        "targetDelayMs" to (if(host) targetDelayMs else receivedDelayMs),
+        "decodedFrames" to audio.decodedFrames.get(),
+        "opusEnabled" to opusEnabled,
+        "opusEncoderBackend" to opus.encoderBackend,
+        "opusDecoderBackend" to opus.decoderBackend,
+        "lastAudioPacketAgeMs" to audio.receivedAudioAgeMs(SystemClock.elapsedRealtime()),
+        "playbackRunning" to audio.isPlaybackRunning,
+        "playbackRecoveryAttempts" to playbackRecoveryAttempts,
+        "audioTrackWriteErrors" to audio.writeErrors.get(),
+        "audioTrackPartialWrites" to audio.partialWrites.get(),
+        "audioTrackLastWriteError" to audio.lastWriteError,
+        "audioOutputEngine" to audio.outputEngineName,
+        "audioTrackSampleRateHz" to audio.audioTrackSampleRateHz,
+        "audioTrackBufferFrames" to audio.audioTrackBufferFrames,
+        "audioTrackCapacityFrames" to audio.audioTrackCapacityFrames,
+        "audioTrackBufferMs" to audio.audioTrackBufferMs,
+        "audioTrackUnderruns" to audio.audioTrackUnderruns.get(),
+        "playbackEnabled" to audio.playbackEnabled,"hostPlaybackEnabled" to audio.hostPlaybackEnabled,
         "hostVolume" to audio.hostVolume.toDouble(),"volume" to audio.volume.toDouble(),
         "hostStreamPaused" to globalPlaybackPaused,
         "speakerRole" to speakerRole,
