@@ -12,6 +12,10 @@ import android.provider.MediaStore
 import android.content.ContentUris
 import android.net.Uri
 import android.media.MediaMetadataRetriever
+import android.media.Ringtone
+import android.media.RingtoneManager
+import android.os.Handler
+import android.os.Looper
 import java.io.File
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -21,6 +25,9 @@ import io.flutter.plugin.platform.PlatformViewRegistry
 
 /** Android transport/lifecycle bridge: all raw audio stays native, never passes through Dart. */
 class MainActivity:FlutterActivity() {
+    private var pendingTranslationAction: String? = null
+    private var translationActionChannel: MethodChannel? = null
+    private val nearby by lazy { WaveBluetoothDiscovery(this) }
     private val commands="wave.native/commands"
     private val events="wave.native/events"
     private val mesh by lazy {MeshRuntime.get(applicationContext)}
@@ -35,15 +42,450 @@ class MainActivity:FlutterActivity() {
         else -> ""
     }
     private var sink:EventChannel.EventSink?=null
+    private var callAudioEventSink:EventChannel.EventSink?=null
+    private var callTranslatedAudioPlayer:CallTranslatedAudioPlayer?=null
+    private var shareMethodChannel:MethodChannel?=null
+    private var pendingSharedMedia:Map<String,String>?=null
+    private var callActionChannel:MethodChannel?=null
+    private var pendingCallAction:Map<String,String>?=null
+    private var activeCallActionChannel:MethodChannel?=null
+    private var pendingActiveCallAction:Map<String,String>?=null
+    private var appActionChannel:MethodChannel?=null
+    private var pendingAppAction:String?=null
     private var meshObserver:((Map<String,Any?>)->Unit)?=null
     private var lanObserver:((Map<String,Any?>)->Unit)?=null
     private var permissionResult:MethodChannel.Result?=null
     private var projectionResult:MethodChannel.Result?=null
     private val permissionReq=4102
     private val projectionReq=4103
+    private val ringtoneHandler = Handler(Looper.getMainLooper())
+    private var incomingRingtone: Ringtone? = null
+    private val repeatRingtone = object : Runnable {
+        override fun run() {
+            val ringtone = incomingRingtone ?: return
+            if (!ringtone.isPlaying) ringtone.play()
+            ringtoneHandler.postDelayed(this, 1000)
+        }
+    }
+
+    private fun setIncomingRingtone(active: Boolean) {
+        if (!active) {
+            ringtoneHandler.removeCallbacks(repeatRingtone)
+            incomingRingtone?.stop()
+            incomingRingtone = null
+            return
+        }
+        if (incomingRingtone != null) return
+        val uri = RingtoneManager.getActualDefaultRingtoneUri(this, RingtoneManager.TYPE_RINGTONE)
+            ?: return // Respect the system's silent ringtone selection.
+        val ringtone = RingtoneManager.getRingtone(this, uri) ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) ringtone.isLooping = true
+        ringtone.play()
+        incomingRingtone = ringtone
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+            ringtoneHandler.postDelayed(repeatRingtone, 1000)
+        }
+    }
+
+    override fun onPause() {
+        setIncomingRingtone(false)
+        super.onPause()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (MeshForegroundService.instance != null && isActive()) {
+            startService(Intent(this, MeshForegroundService::class.java).setAction(MeshForegroundService.ACTION_HIDE_OVERLAY))
+        }
+        val callPrefs = getSharedPreferences("wave_active_call", Context.MODE_PRIVATE)
+        if (callPrefs.getBoolean("active", false) && WaveCallForegroundService.instance != null) {
+            startService(Intent(this, WaveCallForegroundService::class.java).setAction(WaveCallForegroundService.ACTION_HIDE_OVERLAY))
+        }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (!Settings.canDrawOverlays(this)) return
+        val callPrefs = getSharedPreferences("wave_active_call", Context.MODE_PRIVATE)
+        val callActive = callPrefs.getBoolean("active", false) && WaveCallForegroundService.instance != null
+        if (callActive) {
+            startService(Intent(this, WaveCallForegroundService::class.java).setAction(WaveCallForegroundService.ACTION_SHOW_OVERLAY))
+        } else if (isActive() && sessionPrefs.getString("feature", "audio") == "audio" &&
+            MeshForegroundService.instance != null) {
+            startService(Intent(this, MeshForegroundService::class.java).setAction(MeshForegroundService.ACTION_SHOW_OVERLAY))
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val overlayAction = intent.getStringExtra("wave_translation_overlay_action")
+        if (!overlayAction.isNullOrBlank()) {
+            pendingTranslationAction = overlayAction
+            translationActionChannel?.invokeMethod("overlayAction", overlayAction)
+        }
+
+        val callId = intent.getStringExtra("wave_call_id")
+        val callAction = intent.getStringExtra("wave_call_action")
+        if (!callId.isNullOrBlank() && !callAction.isNullOrBlank()) {
+            val payload = mapOf("callId" to callId, "action" to callAction)
+            if (callAction in setOf("toggleMute", "toggleSpeaker", "end")) {
+                pendingActiveCallAction = payload
+                activeCallActionChannel?.invokeMethod("activeCallAction", payload)
+            } else {
+                pendingCallAction = payload
+                callActionChannel?.invokeMethod("incomingCallAction", payload)
+            }
+        }
+        val appAction = when {
+            intent.getBooleanExtra("wave_open_music_player", false) -> "music"
+            intent.getBooleanExtra("wave_open_translation_room", false) -> "translation"
+            intent.getBooleanExtra("wave_open_session_controls", false) -> "session"
+            else -> null
+        }
+        if (appAction != null) {
+            pendingAppAction = appAction
+            appActionChannel?.invokeMethod("openAction", appAction)
+        }
+        val shared = sharedMediaFromIntent(intent)
+        if (shared != null) {
+            pendingSharedMedia = shared
+            shareMethodChannel?.invokeMethod("onSharedMedia", shared)
+        }
+    }
+
+    private fun sharedMediaFromIntent(source: Intent?): Map<String, String>? {
+        val incoming = source ?: return null
+        if (incoming.action != Intent.ACTION_SEND) return null
+        val mime = incoming.type?.lowercase().orEmpty()
+        val kind = when {
+            mime.startsWith("audio/") -> "audio"
+            mime.startsWith("video/") -> "video"
+            else -> return null
+        }
+        val uri = if (Build.VERSION.SDK_INT >= 33) {
+            incoming.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            (incoming.getParcelableExtra(Intent.EXTRA_STREAM) as? Uri)
+        } ?: incoming.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
+            ?: return null
+        val name = try {
+            contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val index = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                    if (index >= 0) cursor.getString(index) else null
+                } else null
+            }
+        } catch (_: Exception) { null } ?: uri.lastPathSegment ?: "Shared media"
+        return mapOf("uri" to uri.toString(), "name" to name, "mimeType" to mime, "kind" to kind)
+    }
 
     override fun configureFlutterEngine(flutterEngine:FlutterEngine){
         super.configureFlutterEngine(flutterEngine)
+        pendingSharedMedia = sharedMediaFromIntent(intent)
+        shareMethodChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "wave.share/intent")
+        shareMethodChannel?.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "getPendingSharedMedia" -> {
+                    result.success(pendingSharedMedia)
+                    pendingSharedMedia = null
+                }
+                else -> result.notImplemented()
+            }
+        }
+        translationActionChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "wave.translation/overlay_actions")
+        translationActionChannel?.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "getPendingAction" -> result.success(pendingTranslationAction)
+                "clearPendingAction" -> { pendingTranslationAction = null; result.success(true) }
+                else -> result.notImplemented()
+            }
+        }
+        val initialOverlayAction = pendingTranslationAction ?: intent?.getStringExtra("wave_translation_overlay_action")
+        if (!initialOverlayAction.isNullOrBlank()) pendingTranslationAction = initialOverlayAction
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "wave.translation/overlay_control")
+            .setMethodCallHandler { call, result ->
+                try {
+                    when (call.method) {
+                        "hasPermission" -> result.success(Settings.canDrawOverlays(this))
+                        "requestPermission" -> {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
+                                startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+                            }
+                            result.success(true)
+                        }
+                        "show" -> {
+                            if (!Settings.canDrawOverlays(this)) result.success(false)
+                            else {
+                                startService(Intent(this, WaveTranslationOverlayService::class.java)
+                                    .setAction(WaveTranslationOverlayService.ACTION_SHOW)
+                                    .putExtra("micEnabled", call.argument<Boolean>("micEnabled") ?: false)
+                                    .putExtra("title", call.argument<String>("title") ?: "WAVE Translate"))
+                                result.success(true)
+                            }
+                        }
+                        "update" -> {
+                            if (Settings.canDrawOverlays(this)) startService(Intent(this, WaveTranslationOverlayService::class.java)
+                                .setAction(WaveTranslationOverlayService.ACTION_UPDATE)
+                                .putExtra("micEnabled", call.argument<Boolean>("micEnabled") ?: false)
+                                .putExtra("title", call.argument<String>("title") ?: "WAVE Translate"))
+                            result.success(true)
+                        }
+                        "hide" -> {
+                            stopService(Intent(this, WaveTranslationOverlayService::class.java))
+                            result.success(true)
+                        }
+                        else -> result.notImplemented()
+                    }
+                } catch (error: Exception) {
+                    result.error("OVERLAY", error.message ?: "Floating controls unavailable", null)
+                }
+            }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "wave.translation/foreground")
+            .setMethodCallHandler { call, result ->
+                try {
+                    when (call.method) {
+                        "setMicActive" -> {
+                            val enabled = call.argument<Boolean>("enabled") ?: false
+                            val service = MeshForegroundService.instance ?: error("Active WAVE session service required")
+                            if (enabled) service.enableTranslationMicrophone() else service.disableMicrophone()
+                            result.success(true)
+                        }
+                        else -> result.notImplemented()
+                    }
+                } catch (error: Exception) {
+                    result.error("TRANSLATION_FOREGROUND", error.message ?: "Microphone service unavailable", null)
+                }
+            }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "wave.call/ringtone")
+            .setMethodCallHandler { call, result ->
+                if (call.method != "setActive") {
+                    result.notImplemented()
+                } else {
+                    runCatching { setIncomingRingtone(call.arguments == true) }
+                    result.success(null)
+                }
+            }
+        EventChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "wave.call/translated_audio/events",
+        ).setStreamHandler(object : EventChannel.StreamHandler {
+            override fun onListen(arguments: Any?, events: EventChannel.EventSink) {
+                callAudioEventSink = events
+                callTranslatedAudioPlayer?.let {
+                    events.success(it.metrics() + mapOf("type" to "snapshot"))
+                }
+            }
+            override fun onCancel(arguments: Any?) { callAudioEventSink = null }
+        })
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "wave.call/translated_audio",
+        ).setMethodCallHandler { call, result ->
+            try {
+                when (call.method) {
+                    "start" -> {
+                        val current = callTranslatedAudioPlayer
+                        if (current != null) {
+                            result.success(current.metrics())
+                        } else {
+                            val player = CallTranslatedAudioPlayer(this) { event ->
+                                runOnUiThread { callAudioEventSink?.success(event) }
+                            }
+                            try {
+                                val metrics = player.start(
+                                    prebufferMs = call.argument<Int>("prebufferMs") ?: 120,
+                                    maxPendingMs = call.argument<Int>("maxPendingMs") ?: 320,
+                                )
+                                callTranslatedAudioPlayer = player
+                                result.success(metrics)
+                            } catch (error: Throwable) {
+                                player.stop()
+                                throw error
+                            }
+                        }
+                    }
+                    "write" -> {
+                        val player = checkNotNull(callTranslatedAudioPlayer) {
+                            "Translated call AudioTrack has not been started"
+                        }
+                        val pcm = checkNotNull(call.argument<ByteArray>("pcm")) {
+                            "Translated call PCM is missing"
+                        }
+                        if (player.enqueue(pcm)) result.success(player.metrics())
+                        else result.error("QUEUE_FULL", "Translated call PCM queue is full", player.metrics())
+                    }
+                    "metrics" -> result.success(
+                        callTranslatedAudioPlayer?.metrics() ?: mapOf("running" to false),
+                    )
+                    "stop" -> {
+                        val player = callTranslatedAudioPlayer
+                        callTranslatedAudioPlayer = null
+                        result.success(player?.stop() ?: mapOf("running" to false))
+                    }
+                    else -> result.notImplemented()
+                }
+            } catch (error: Throwable) {
+                result.error("CALL_AUDIO", error.message ?: error.javaClass.simpleName, null)
+            }
+        }
+        callActionChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "wave.call/incoming_action")
+        callActionChannel?.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "getPendingAction" -> result.success(pendingCallAction)
+                "clearPendingAction" -> { pendingCallAction = null; result.success(true) }
+                else -> result.notImplemented()
+            }
+        }
+        val initialCallAction = pendingCallAction ?: intent?.let { source ->
+            val callId = source.getStringExtra("wave_call_id")
+            val action = source.getStringExtra("wave_call_action")
+            if (!callId.isNullOrBlank() && !action.isNullOrBlank() &&
+                action !in setOf("toggleMute", "toggleSpeaker", "end"))
+                mapOf("callId" to callId, "action" to action) else null
+        }
+        if (initialCallAction != null) pendingCallAction = initialCallAction
+        activeCallActionChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "wave.call/active_actions")
+        activeCallActionChannel?.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "getPendingAction" -> result.success(pendingActiveCallAction)
+                "clearPendingAction" -> { pendingActiveCallAction = null; result.success(true) }
+                else -> result.notImplemented()
+            }
+        }
+        val initialActiveCallAction = pendingActiveCallAction ?: intent?.let { source ->
+            val id = source.getStringExtra("wave_call_id")
+            val action = source.getStringExtra("wave_call_action")
+            if (!id.isNullOrBlank() && !action.isNullOrBlank() &&
+                action in setOf("toggleMute", "toggleSpeaker", "end"))
+                mapOf("callId" to id, "action" to action) else null
+        }
+        if (initialActiveCallAction != null) pendingActiveCallAction = initialActiveCallAction
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "wave.call/notification")
+            .setMethodCallHandler { call, result ->
+                try {
+                    when (call.method) {
+                        "hasPermission" -> result.success(WaveCallNotifications.hasPermission(this))
+                        "requestPermission" -> {
+                            if (Build.VERSION.SDK_INT >= 33 && !WaveCallNotifications.hasPermission(this)) {
+                                requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 4105)
+                            }
+                            result.success(true)
+                        }
+                        "showIncoming" -> {
+                            val callId = call.argument<String>("callId") ?: error("Missing call ID")
+                            val caller = call.argument<String>("caller") ?: "WAVE User"
+                            result.success(WaveCallNotifications.showIncoming(this, callId, caller))
+                        }
+                        "startOngoing" -> {
+                            val callId = call.argument<String>("callId") ?: error("Missing call ID")
+                            val caller = call.argument<String>("caller") ?: "WAVE User"
+                            val startedAt = call.argument<Number>("startedAt")?.toLong() ?: System.currentTimeMillis()
+                            if (!WaveCallNotifications.hasPermission(this) ||
+                                checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                                result.success(false)
+                            } else {
+                                val serviceIntent = Intent(this, WaveCallForegroundService::class.java)
+                                    .setAction(WaveCallForegroundService.ACTION_START)
+                                    .putExtra("callId", callId)
+                                    .putExtra("caller", caller)
+                                    .putExtra("startedAt", startedAt)
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(serviceIntent)
+                                else startService(serviceIntent)
+                                result.success(true)
+                            }
+                        }
+                        "updateOngoing" -> {
+                            val callId = call.argument<String>("callId") ?: ""
+                            if (callId.isNotBlank()) startService(Intent(this, WaveCallForegroundService::class.java)
+                                .setAction(WaveCallForegroundService.ACTION_UPDATE_CALL)
+                                .putExtra("muted", call.argument<Boolean>("muted") ?: false)
+                                .putExtra("speaker", call.argument<Boolean>("speaker") ?: true)
+                                .putExtra("caller", call.argument<String>("caller") ?: "WAVE User")
+                                .putExtra("startedAt", call.argument<Number>("startedAt")?.toLong() ?: System.currentTimeMillis()))
+                            result.success(true)
+                        }
+                        "stopOngoing" -> {
+                            startService(Intent(this, WaveCallForegroundService::class.java)
+                                .setAction(WaveCallForegroundService.ACTION_STOP))
+                            result.success(true)
+                        }
+                        "cancel" -> {
+                            val callId = call.argument<String>("callId") ?: ""
+                            if (callId.isNotEmpty()) WaveCallNotifications.cancel(this, callId)
+                            result.success(true)
+                        }
+                        else -> result.notImplemented()
+                    }
+                } catch (error: Exception) {
+                    result.error("CALL_NOTIFICATION", error.message ?: "Call notification unavailable", null)
+                }
+            }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "wave.floating/controls")
+            .setMethodCallHandler { call, result ->
+                try {
+                    when (call.method) {
+                        "hasPermission" -> result.success(Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(this))
+                        "requestPermission" -> {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
+                                startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+                            }
+                            result.success(true)
+                        }
+                        "hide" -> {
+                            if (MeshForegroundService.instance != null) startService(Intent(this, MeshForegroundService::class.java).setAction(MeshForegroundService.ACTION_HIDE_OVERLAY))
+                            if (getSharedPreferences("wave_active_call", Context.MODE_PRIVATE).getBoolean("active", false) && WaveCallForegroundService.instance != null)
+                                startService(Intent(this, WaveCallForegroundService::class.java).setAction(WaveCallForegroundService.ACTION_HIDE_OVERLAY))
+                            result.success(true)
+                        }
+                        "show" -> {
+                            val callActive = getSharedPreferences("wave_active_call", Context.MODE_PRIVATE)
+                                .getBoolean("active", false) && WaveCallForegroundService.instance != null
+                            if (!Settings.canDrawOverlays(this)) result.success(false)
+                            else if (callActive) {
+                                startService(Intent(this, WaveCallForegroundService::class.java).setAction(WaveCallForegroundService.ACTION_SHOW_OVERLAY))
+                                result.success(true)
+                            } else if (isActive() && sessionPrefs.getString("feature", "audio") == "audio") {
+                                startService(Intent(this, MeshForegroundService::class.java).setAction(MeshForegroundService.ACTION_SHOW_OVERLAY))
+                                result.success(true)
+                            } else result.success(false)
+                        }
+                        "openBatterySettings" -> {
+                            startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                            result.success(true)
+                        }
+                        "hasNotificationPermission" -> result.success(Build.VERSION.SDK_INT < 33 ||
+                            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)
+                        "requestNotificationPermission" -> {
+                            if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                                requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 4106)
+                            }
+                            result.success(true)
+                        }
+                        else -> result.notImplemented()
+                    }
+                } catch (error: Exception) {
+                    result.error("WAVE_FLOATING", error.message ?: "WAVE system controls unavailable", null)
+                }
+            }
+        appActionChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "wave.app/notification_actions")
+        appActionChannel?.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "getPendingAction" -> result.success(pendingAppAction)
+                "clearPendingAction" -> { pendingAppAction = null; result.success(true) }
+                else -> result.notImplemented()
+            }
+        }
+        val initialAppAction = pendingAppAction ?: intent?.let { source ->
+            when {
+                source.getBooleanExtra("wave_open_music_player", false) -> "music"
+                source.getBooleanExtra("wave_open_translation_room", false) -> "translation"
+                source.getBooleanExtra("wave_open_session_controls", false) -> "session"
+                else -> null
+            }
+        }
+        if (!initialAppAction.isNullOrBlank()) pendingAppAction = initialAppAction
         mode = activeMode() // Recover persisted Activity state after notification tap/rotation.
         flutterEngine.platformViewsController.registry.registerViewFactory("wave/native_video",WaveVideoViewFactory())
         meshObserver={data->runOnUiThread {sink?.success(state())}}
@@ -84,22 +526,30 @@ class MainActivity:FlutterActivity() {
                         check(requiredPermissions(next=="bluetooth",false).all{checkSelfPermission(it)==PackageManager.PERMISSION_GRANTED}){
                             "Grant required Android audio and wireless permissions first"
                         }
-                        startForegroundService(Intent(this,MeshForegroundService::class.java).putExtra("host", host))
+                        mode = next
+                        sessionPrefs.edit()
+                            .putLong("startedAt", System.currentTimeMillis())
+                            .putString("mode", next)
+                            .putString("feature", call.argument<String>("feature") ?: "audio")
+                            .putString("sessionName", call.argument<String>("name") ?: "WAVE Room")
+                            .putString("sourceLanguage", call.argument<String>("sourceLanguage") ?: "")
+                            .putString("targetLanguage", call.argument<String>("targetLanguage") ?: "")
+                            .apply()
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            startForegroundService(Intent(this,MeshForegroundService::class.java).putExtra("host", host))
+                        } else startService(Intent(this,MeshForegroundService::class.java).putExtra("host", host))
                         try {
                             if(next=="bluetooth") mesh.start(room,host,invite,call.argument<Boolean>("approval")?:false,call.argument<Int>("capacity")?:10,call.argument<String>("displayName")?:"Listener")
                             else lan.start(room,call.argument<String>("name")?:"WAVE Room",host,
-                                call.argument<Boolean>("approval")?:false,call.argument<Int>("capacity")?:10,invite,call.argument<String>("displayName")?:"Listener")
+                                call.argument<Boolean>("approval")?:false,call.argument<Int>("capacity")?:10,invite,call.argument<String>("displayName")?:"Listener",isHotspot=next=="hotspot")
                             val initialVolume=call.argument<Double>("volume")?:0.8
                             if(next=="bluetooth")mesh.setPlayback(true,initialVolume) else lan.setPlayback(true,initialVolume)
-                            mode=next
-                            sessionPrefs.edit()
-                                .putLong("startedAt",System.currentTimeMillis())
-                                .putString("mode", next)
-                                .putString("feature", call.argument<String>("feature") ?: "audio")
-                                .putString("sessionName", call.argument<String>("name") ?: "WAVE Room")
-                                .apply()
                             result.success(state())
-                        } catch(e:Exception){stopService(Intent(this,MeshForegroundService::class.java));throw e}
+                        } catch(e:Exception){
+                            sessionPrefs.edit().clear().apply()
+                            stopService(Intent(this,MeshForegroundService::class.java))
+                            throw e
+                        }
                         }
                     }
                     "invite"->result.success(if (isHost()) { if(activeMode()=="bluetooth") mesh.inviteSecretForHost() else lan.inviteSecretForHost() } else "")
@@ -110,6 +560,8 @@ class MainActivity:FlutterActivity() {
                     }
                     "state"->result.success(state())
                     "stop"->{
+                        RoomCallHold.clear()
+                        nearby.leaveRoom()
                         mesh.stop();lan.stop()
                         startService(Intent(this,WaveMediaService::class.java).setAction(WaveMediaService.STOP))
                         stopService(Intent(this,MeshForegroundService::class.java))
@@ -127,7 +579,91 @@ class MainActivity:FlutterActivity() {
                         else lan.broadcastTranslationCaption(language,caption)
                         result.success(true)
                     }
+                    "translationRelayNetwork" -> {
+                        val current = state()
+                        val mode = current["mode"]
+                        if (!isActive() || current["feature"] != "translation" ||
+                            (mode != "wifi" && mode != "hotspot")) {
+                            result.success(null)
+                        } else {
+                            val ip = current["localIp"]?.toString()
+                            val address = java.net.NetworkInterface.getNetworkInterfaces()?.toList()
+                                ?.flatMap { it.interfaceAddresses }
+                                ?.firstOrNull { it.address.hostAddress == ip && it.broadcast != null }
+                            result.success(address?.let {
+                                mapOf("address" to ip, "broadcast" to it.broadcast.hostAddress,
+                                    "prefix" to it.networkPrefixLength.toInt())
+                            })
+                        }
+                    }
+                    "holdRoomForCall" -> {
+                        val current = state()
+                        val room = requireNotNull(call.argument<String>("room"))
+                        check(isActive() && current["room"] == room) { "The active room changed" }
+                        check(MeshForegroundService.instance != null) { "Room service unavailable" }
+                        val bluetooth = activeMode() == "bluetooth"
+                        val host = current["host"] == true
+                        val media = WaveMediaService.instance?.player
+                        val internal = current["captureSource"] == "internalMedia"
+                        val volume = (current["volume"] as? Number)?.toDouble() ?: 0.7
+                        RoomCallHold.begin(RoomCallHold.Room(
+                            room, host, !host && current["playbackEnabled"] != false,
+                            internal && media?.playWhenReady == true,
+                        ))
+                        try {
+                            media?.pause()
+                            if (host) {
+                                if (!internal) {
+                                    if (bluetooth) mesh.setMic(false) else lan.setMic(false)
+                                }
+                                if (bluetooth) mesh.setGlobalPlaybackState(false) else lan.setGlobalPlaybackState(false)
+                            } else {
+                                if (bluetooth) mesh.setPlayback(false, volume) else lan.setPlayback(false, volume)
+                            }
+                            MeshForegroundService.instance?.disableMicrophone()
+                            MeshForegroundService.instance?.refreshRoomNotification()
+                            result.success(state())
+                            push()
+                        } catch (e: Exception) {
+                            // Expose recovery even if a late pause step failed.
+                            RoomCallHold.callEnded()
+                            push()
+                            throw e
+                        }
+                    }
+                    "roomCallEnded" -> {
+                        RoomCallHold.callEnded()
+                        MeshForegroundService.instance?.refreshRoomNotification()
+                        result.success(state())
+                        push()
+                    }
+                    "resumeHeldRoom" -> {
+                        val saved = requireNotNull(RoomCallHold.room)
+                        val current = state()
+                        check(!RoomCallHold.inCall && isActive() &&
+                            current["room"] == saved.id && current["host"] == saved.host) {
+                            "The original room is no longer available"
+                        }
+                        val media = WaveMediaService.instance?.player
+                        if (saved.resumeMedia) check(media != null && media.mediaItemCount > 0) {
+                            "The original media is unavailable"
+                        }
+                        val bluetooth = activeMode() == "bluetooth"
+                        val volume = (current["volume"] as? Number)?.toDouble() ?: 0.7
+                        if (saved.resumeReceiver) {
+                            if (bluetooth) mesh.setPlayback(true, volume) else lan.setPlayback(true, volume)
+                        }
+                        RoomCallHold.clear()
+                        if (saved.resumeMedia) {
+                            media?.play()
+                            if (bluetooth) mesh.setGlobalPlaybackState(true) else lan.setGlobalPlaybackState(true)
+                        }
+                        MeshForegroundService.instance?.refreshRoomNotification()
+                        result.success(state())
+                        push()
+                    }
                     "roomPlayback" -> {
+                        check(!RoomCallHold.held) { "Room paused for WAVE Call" }
                         check(isActive() && isHost()) { "Host-only playback action" }
                         val play=call.argument<Boolean>("play") ?: false
                         if(activeMode()=="bluetooth")mesh.setGlobalPlaybackState(play)
@@ -144,6 +680,7 @@ class MainActivity:FlutterActivity() {
                         result.success(true)
                     }
                     "receiverPlayback"->{
+                        check(!RoomCallHold.held) { "Room paused for WAVE Call" }
                         check(isActive() && !isHost()) { "Receiver-only control" }
                         val play=call.argument<Boolean>("play")?:true
                         val vol=(state()["volume"] as? Number)?.toDouble()?:0.7
@@ -151,9 +688,24 @@ class MainActivity:FlutterActivity() {
                         else lan.setPlayback(play,vol)
                         result.success(state())
                     }
+                    "scanDevices" -> nearby.scan(result)
+                    "cancelScan" -> { nearby.cancelScan(); result.success(true) }
+                    "discoverable" -> {
+                        startActivity(Intent(android.bluetooth.BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE)
+                            .putExtra(android.bluetooth.BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 120))
+                        result.success(true)
+                    }
                     "pairedDevices"->result.success(mesh.pairedDevices())
                     "bluetoothReady"->result.success(mesh.bluetoothReady())
-                    "connectBluetooth"->{check(activeMode()=="bluetooth");mesh.connectTo(call.argument<String>("address")?:"");result.success(true)}
+                    "wifiReady"->{
+                        val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE)
+                            as android.net.wifi.WifiManager
+                        result.success(wifi.isWifiEnabled)
+                    }
+                    "connectBluetooth"->{check(activeMode()=="bluetooth");val room = mesh.state()["room"]; nearby.connect(call.argument<String>("address") ?: "", result) { address ->
+                        check(mesh.isRunning() && !isHost() && mesh.state()["room"] == room) { "Bluetooth room changed" }
+                        mesh.connectTo(address)
+                    }}
                     "disconnectBluetooth"->{mesh.disconnect(call.argument<String>("address")?:"");result.success(true)}
                     "approve"->{if(activeMode()=="bluetooth")mesh.approve(call.argument<String>("id")?:"",call.argument<Boolean>("allow")?:false) else lan.approve(call.argument<String>("id")?:"",call.argument<Boolean>("allow")?:false);result.success(true)}
                     "remove" -> {
@@ -164,13 +716,16 @@ class MainActivity:FlutterActivity() {
                     }
                     "mic"->{val enabled=call.argument<Boolean>("enabled")?:false
                         if(enabled && isHost()) {
+                            check(!RoomCallHold.held) { "Room paused for WAVE Call" }
                             MeshForegroundService.instance?.enableHostMicrophone()
                                 ?:error("Active foreground service required")
+                        } else if (!enabled) {
+                            MeshForegroundService.instance?.disableMicrophone()
                         }
                         if(activeMode()=="bluetooth")mesh.setMic(enabled) else lan.setMic(enabled)
                         result.success(true)
                     }
-                    "volume"->{val enabled=call.argument<Boolean>("enabled")?:true
+                    "volume"->{val enabled=!RoomCallHold.held && (call.argument<Boolean>("enabled")?:true)
                         val volume=(call.argument<Double>("volume")?:0.7).coerceIn(0.0,1.0)
                         if(activeMode()=="bluetooth")mesh.setPlayback(enabled,volume) else lan.setPlayback(enabled,volume)
                         result.success(true)
@@ -195,6 +750,7 @@ class MainActivity:FlutterActivity() {
                         result.success(state())
                     }
                     "internalMedia" -> {
+                        check(!RoomCallHold.held) { "Room paused for WAVE Call" }
                         check(isActive() && isHost()) { "Start WAVE as Host to broadcast imported media" }
                         val enabled=call.argument<Boolean>("enabled") ?: true
                         if(activeMode()=="bluetooth")mesh.setInternalMedia(enabled)
@@ -226,6 +782,7 @@ class MainActivity:FlutterActivity() {
                         result.success(true)
                     }
                     "mediaOpen" -> {
+                        check(!RoomCallHold.held) { "Room paused for WAVE Call" }
                         val path=call.argument<String>("path")?:""
                         val kind=call.argument<String>("kind")?:""
                         check(kind=="audio" || kind=="video") { "Select Music or Video first" }
@@ -234,10 +791,27 @@ class MainActivity:FlutterActivity() {
                                 validateMedia(path,kind)
                                 runOnUiThread {
                                   try {
-                                    startService(Intent(this,WaveMediaService::class.java).setAction(WaveMediaService.LOAD)
-                                      .putExtra("path",path).putExtra("kind",kind).putExtra("title",call.argument<String>("title")?:"Selected media"))
+                                    val queueUris = call.argument<List<String>>("queueUris")
+                                    val queueTitles = call.argument<List<String>>("queueTitles")
+                                    val queueArtists = call.argument<List<String>>("queueArtists")
+                                    val queueAlbums = call.argument<List<String>>("queueAlbums")
+                                    val loadIntent = Intent(this,WaveMediaService::class.java)
+                                        .setAction(WaveMediaService.LOAD)
+                                        .putExtra("path",path)
+                                        .putExtra("kind",kind)
+                                        .putExtra("title",call.argument<String>("title")?:"Selected media")
+                                        .putExtra("artist",call.argument<String>("artist")?:"")
+                                    if (!queueUris.isNullOrEmpty() && queueTitles?.size == queueUris.size) {
+                                        loadIntent.putStringArrayListExtra("queueUris", ArrayList(queueUris))
+                                        loadIntent.putStringArrayListExtra("queueTitles", ArrayList(queueTitles))
+                                        loadIntent.putStringArrayListExtra("queueArtists", ArrayList(queueArtists ?: emptyList()))
+                                        loadIntent.putStringArrayListExtra("queueAlbums", ArrayList(queueAlbums ?: emptyList()))
+                                        loadIntent.putExtra("queueIndex", call.argument<Int>("queueIndex") ?: 0)
+                                    }
+                                    startService(loadIntent)
                                     if(isActive() && isHost()) {
-                                      if(activeMode()=="bluetooth")mesh.setInternalMedia(true) else lan.setInternalMedia(true)
+                                      if(activeMode()=="bluetooth") {mesh.mediaDiscontinuity();mesh.setInternalMedia(true)}
+                                      else {lan.mediaDiscontinuity();lan.setInternalMedia(true)}
                                     }
                                     result.success(true)
                                   }catch(e:Exception){result.error("MEDIA","Could not open selected media",null)}
@@ -247,6 +821,7 @@ class MainActivity:FlutterActivity() {
                     }
 
                     "mediaPlay" -> {
+                        check(!RoomCallHold.held) { "Room paused for WAVE Call" }
                         if(isActive() && isHost()) {
                             if(activeMode()=="bluetooth")mesh.setInternalMedia(true)
                             else lan.setInternalMedia(true)
@@ -265,6 +840,12 @@ class MainActivity:FlutterActivity() {
                             else lan.setGlobalPlaybackState(false)
                         }
                         result.success(true)}
+                    "mediaVolume" -> {
+                        val gain=(call.argument<Double>("volume")?:1.0).toFloat().coerceIn(0f,1f)
+                        startService(Intent(this,WaveMediaService::class.java)
+                            .setAction(WaveMediaService.VOLUME).putExtra("volume",gain))
+                        result.success(true)
+                    }
                     "mediaSpeed" -> {
                         val speed=(call.argument<Double>("speed")?:1.0).toFloat()
                         check(speed in 0.5f..2.0f) { "Unsupported speed" }
@@ -272,11 +853,17 @@ class MainActivity:FlutterActivity() {
                             .setAction(WaveMediaService.SPEED).putExtra("speed",speed))
                         result.success(true)
                     }
-                    "mediaSeek" -> {WaveInternalMediaTap.reset()
+                    "mediaSeek" -> {
+                        // WaveMediaService's ExoPlayer onPositionDiscontinuity
+                        // resets host+receiver timelines at the decoder seek boundary.
                         startService(Intent(this,WaveMediaService::class.java)
                         .setAction(WaveMediaService.SEEK)
                         .putExtra("position",call.argument<Int>("position")?.toLong()?:0L));result.success(true)}
-                    "mediaStop" -> {startService(Intent(this,WaveMediaService::class.java)
+                    "mediaStop" -> {
+                        if(isActive() && isHost()) {
+                            if(activeMode()=="bluetooth")mesh.mediaDiscontinuity() else lan.mediaDiscontinuity()
+                        }
+                        startService(Intent(this,WaveMediaService::class.java)
                         .setAction(WaveMediaService.STOP))
                         if(isActive() && isHost()) {
                             if(activeMode()=="bluetooth") {
@@ -335,19 +922,37 @@ class MainActivity:FlutterActivity() {
     private fun readMusicLibrary():List<Map<String,Any?>> {
         val tracks=mutableListOf<Map<String,Any?>>()
         val uri=MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
-        val columns=arrayOf(MediaStore.Audio.Media._ID,MediaStore.Audio.Media.TITLE,
-            MediaStore.Audio.Media.ARTIST,MediaStore.Audio.Media.DURATION)
-        contentResolver.query(uri,columns,"${MediaStore.Audio.Media.DURATION}>0",
+        val columns = mutableListOf(
+            MediaStore.Audio.Media._ID,
+            MediaStore.Audio.Media.TITLE,
+            MediaStore.Audio.Media.ARTIST,
+            MediaStore.Audio.Media.ALBUM,
+            MediaStore.Audio.Media.DURATION
+        )
+        val folderColumn = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            MediaStore.MediaColumns.RELATIVE_PATH
+        } else {
+            MediaStore.MediaColumns.DATA
+        }
+        columns.add(folderColumn)
+        contentResolver.query(uri,columns.toTypedArray(),"${MediaStore.Audio.Media.DURATION}>0",
             null,"${MediaStore.Audio.Media.TITLE} COLLATE NOCASE ASC")?.use {cursor->
             val idIndex=cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
             val titleIndex=cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
             val artistIndex=cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
+            val albumIndex=cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM)
             val durationIndex=cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
+            val folderIndex=cursor.getColumnIndex(folderColumn)
             while(cursor.moveToNext()) {
                 val id=cursor.getLong(idIndex)
+                val rawFolder=if(folderIndex>=0) cursor.getString(folderIndex).orEmpty() else ""
+                val folder=if(Build.VERSION.SDK_INT>=Build.VERSION_CODES.Q) rawFolder.trimEnd('/')
+                    else File(rawFolder).parentFile?.name ?: ""
                 tracks.add(mapOf("uri" to ContentUris.withAppendedId(uri,id).toString(),
                     "title" to cursor.getString(titleIndex).orEmpty(),
                     "artist" to cursor.getString(artistIndex).orEmpty(),
+                    "album" to cursor.getString(albumIndex).orEmpty(),
+                    "folder" to folder,
                     "durationMs" to cursor.getLong(durationIndex)))
             }
         }
@@ -385,6 +990,8 @@ class MainActivity:FlutterActivity() {
             else -> mapOf("running" to false, "connected" to 0)
         }
         return base + mapOf(
+            "callRoomHeld" to (RoomCallHold.held && current.isNotEmpty()),
+            "callOwnsRoomAudio" to RoomCallHold.inCall,
             "mode" to current,
             "feature" to (if(current.isNotEmpty()) sessionPrefs.getString("feature", "audio") else ""),
             "sessionName" to (base["sessionName"] ?: if(current.isNotEmpty()) sessionPrefs.getString("sessionName", "WAVE Room") else ""),
@@ -394,7 +1001,11 @@ class MainActivity:FlutterActivity() {
     private fun push(){if(sink!=null)sink?.success(state())}
     private fun requiredPermissions(bluetooth:Boolean, needsMic:Boolean):List<String> = buildList {
         if(needsMic) add(Manifest.permission.RECORD_AUDIO)
-        if(bluetooth && Build.VERSION.SDK_INT>=31)add(Manifest.permission.BLUETOOTH_CONNECT)
+        if (bluetooth && Build.VERSION.SDK_INT >= 31) {
+            add(Manifest.permission.BLUETOOTH_CONNECT)
+            add(Manifest.permission.BLUETOOTH_SCAN)
+            add(Manifest.permission.BLUETOOTH_ADVERTISE)
+        } else if (bluetooth) add(Manifest.permission.ACCESS_FINE_LOCATION)
     }
 
     override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?){
@@ -407,6 +1018,10 @@ class MainActivity:FlutterActivity() {
                 ?:error("Foreground service not running")
             val mgr=getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
             val projection=mgr.getMediaProjection(resultCode,data) ?: error("Android could not start audio capture")
+            if (RoomCallHold.held) {
+                projection.stop()
+                error("Room paused for WAVE Call")
+            }
             if(activeMode()=="bluetooth")mesh.setDeviceAudio(projection) else lan.setDeviceAudio(projection)
             reply?.success(true)
         }catch(t:Throwable){reply?.error("CAPTURE",t.message?:"Could not capture device audio",null)}
@@ -415,5 +1030,19 @@ class MainActivity:FlutterActivity() {
         super.onRequestPermissionsResult(requestCode,permissions,grantResults)
         if(requestCode==permissionReq){permissionResult?.success(grantResults.isNotEmpty()&&grantResults.all{it==PackageManager.PERMISSION_GRANTED});permissionResult=null}
     }
-    override fun onDestroy(){mediaIo.shutdown();meshObserver?.let{MeshRuntime.unobserve(it)};lanObserver?.let{LanRuntime.unobserve(it)};meshObserver=null;lanObserver=null;sink=null;super.onDestroy()}
+    override fun onDestroy(){
+        callTranslatedAudioPlayer?.stop()
+        callTranslatedAudioPlayer = null
+        callAudioEventSink = null
+        nearby.close()
+        mediaIo.shutdown()
+        meshObserver?.let{MeshRuntime.unobserve(it)}
+        lanObserver?.let{LanRuntime.unobserve(it)}
+        meshObserver=null
+        lanObserver=null
+        sink=null
+        activeCallActionChannel = null
+        callActionChannel = null
+        super.onDestroy()
+    }
 }
