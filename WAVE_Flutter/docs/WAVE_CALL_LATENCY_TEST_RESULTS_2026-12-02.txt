@@ -1,0 +1,22 @@
+WAVE 6.3.7+21 — Translated Calling Latency Fix
+Test date: 2026-12-02
+
+PASS
+- Embedded gateway full suite: 127 passed.
+- Standalone wave-calling-gateway targeted call/Gemini/pacing suite: 28 passed.
+- Pure Kotlin CallPcmQueuePolicyTest: OK.
+- New native CallTranslatedAudioPlayer / Pcm16AudioTrackIO / CallPcmQueuePolicy sources compiled against temporary Android API stubs: syntax/type check passed.
+- Python gateway syntax and targeted tests passed.
+
+NOT RUN
+- Flutter analyze and Dart tests: Flutter/Dart SDK unavailable in this environment.
+- Full Android app/Kotlin compile: Android SDK unavailable; APK build was not requested and was not performed.
+- Two-phone baseline-vs-changed call test: no physical test phones available.
+- Gateway deployment: not performed; separate approval required.
+
+Runtime latency values still unmeasured on physical devices:
+- End-to-end call setup time.
+- Phone microphone capture to first Gemini audio (gateway metric starts at first mic frame arrival).
+- First translated packet to actual speaker presentation (Android AudioTimestamp metric is implemented but needs device validation).
+- Peak Dart/native/gateway queue duration under real network conditions.
+- Actual AudioTrack underrun count and recovery quality.

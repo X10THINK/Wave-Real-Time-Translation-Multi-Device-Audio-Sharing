@@ -1,0 +1,199 @@
+........................................................................ [ 51%]
+....................................................................     [100%]
+140 passed in 3.22s
+PASS Candidate version is 6.3.7+31
+PASS Wi-Fi/Hotspot Host stamps per-peer playout delay
+PASS LAN does not compute a slowest-receiver group delay
+PASS Bluetooth Host-direct sends each peer its own delay
+PASS Bluetooth direct-only capacity remains four
+PASS Audio output and input route callbacks are registered
+PASS Route changes recover only local capture/playback
+PASS First-audio timeout has a bounded three-attempt limit
+PASS Media tap measures queue age and stale drops
+PASS Media service exposes media-tap diagnostics
+PASS Media3 observes Host output-route changes without seeking the shared timeline
+PASS Live Translation does not silently drop on 8-frame overflow
+PASS Live Translation has mid-stream PCM starvation watchdog
+PASS Live Translation has stale-frame age handling
+PASS Live Translation transcript has no 80-message rolling cut-off
+PASS Live Translation caption is not capped at 1600 chars
+PASS Provider emits caption turn boundaries
+PASS Translation gateway flushes PCM tail before caption_end
+PASS Translation gateway immediately broadcasts terminal room event
+PASS Host offline rejoin grace is 30 seconds
+PASS Edge Function distinguishes Host offline from End for everyone
+PASS Call AudioTrack observes external route changes
+PASS Calls have first-audio and mid-stream caption TTS fallback
+PASS Calls captions are not capped at 400 characters
+PASS Calls render separate full transcript bubbles
+PASS Calls gateway forwards caption turn boundaries
+PASS Translate UI shows the active caption without ellipsis truncation
+PASS Wi-Fi/Hotspot/BT capacities remain defined in the source
+
+Summary: 28/28 Build 31 source checks passed.
+LIMIT: static source checks only; no Flutter build, deployment or physical-device acceptance is implied.
+PASS: CHANGE 01: WAVE Calls is the left navigation page and remains swipeable
+PASS: CHANGE 01: Calls/Home/Sessions tab labels are correct
+PASS: CHANGE 01/08: Home retains Audio Share and Live Translate, replaces Sessions tile with Music Player
+PASS: CHANGE 02 V2 cancelled / CHANGE 09: greeting remains static while music plays
+PASS: CHANGE 08: Home Music Player card reflects real playback and has previous/play/next/stop controls
+PASS: CHANGE 09: Home no-active-session card removed
+PASS: WAVE shared components and playback engine are reused
+PASS: CHANGE 04: Theater Setup UI and bridge references removed
+PASS: CHANGE 03: static device-limit information card removed
+PASS: CHANGE 07: Live Preview remains fixed above the independently scrollable controls
+PASS: CHANGE 10: main tabs return to Home; Home is the root exit point
+PASS: CHANGE 15B: Host QR/lobby hides connected-device list while preserving secure invite QR
+PASS: CHANGE 15D: receiver keeps Audio Listening and actual controls while removing relay explanation
+PASS: CHANGE 15C: Host media page hides Connected Devices but keeps participant/session entry points
+PASS: CHANGE 15C: Host media screen retains Participants and Session Details
+PASS: CHANGE 15C: Session Details exposes only End/Leave Session action
+PASS: CHANGE 15C: Albums and Folders are populated from the device music library
+PASS: CHANGE 15C: Music Player Audio Share card and Video Player 1.0x speed control removed
+PASS: CHANGE 12: Android audio/video Sharesheet entry and WAVE content-URI handler are present
+PASS: CHANGE 11A: Android MediaSession metadata and playback service controls are present
+PASS: CHANGE 11B: Audio Share/Translation ongoing notification and quick control are present
+PASS: Build 27 keeps separate controls for Translation, Audio Share and Calls
+PASS: CHANGE 13: Android CallStyle/lock-screen alert path is present (FCM process-dead wake remains external setup)
+PASS: BUILD 26: the native system splash blends into the single retained Flutter WAVE splash
+PASS: CHANGE 05/15A: translation chat and room controls remain present
+PASS: Translated-call native player is integrated with a single MainActivity cleanup path
+PASS: WAVE approved changes 01–15 source-level acceptance checks
+PASS: Build identity is 6.3.7+29, +30 or +31
+PASS: Audio Share and Live Translation use separate notification channels
+PASS: Audio Share and Live Translation have separate small icons and titles
+PASS: Device-audio sharing publishes a WAVE media-style session and lock-screen player
+PASS: WAVE Media3 player provides WAVE-branded metadata/artwork and handles task removal
+PASS: WAVE Calls has incoming/ongoing CallStyle notification and a call foreground service
+PASS: Floating controls are movable, edge-snapping, persistent and dismissible without ending the session
+PASS: Overlay permission and foreground/background show/hide lifecycle are handled
+PASS: Live Translation has dedicated permission-gated floating controls
+PASS: Settings explain notification/overlay/battery permissions and avoid unnecessary AccessibilityService
+PASS: Android 12+ system splash blends into the retained Flutter splash
+PASS: Call notification controls are bridged to the active one-to-one call UI
+PASS: WAVE Build 29 notification, overlay and splash source checks
+PASS two approved feature entries
+PASS network before role
+PASS host create and receiver join
+PASS QR scan
+PASS physical LAN engine
+PASS Bluetooth RFCOMM engine
+PASS Android foreground service
+PASS host video + receiver audio only
+PASS consented capture
+PASS no fabricated translation
+PASS three bottom tabs
+PASS no demo library
+PASS build instructions
+PASS: 13 static source checks (not a Flutter/Android build)
+PASS: Bluetooth MeshEngine has no relay API or relay topology
+PASS: Host exposes exactly four direct RFCOMM listener slots
+PASS: Receiver is dial-only and cannot accept inbound child sockets
+PASS: Host is the only Bluetooth server and only Receiver dials
+PASS: Host accepts no more than four verified direct receivers
+PASS: Bluetooth audio rejects non-zero shared-protocol hop values
+PASS: Bluetooth clock sync rejects non-zero shared-protocol hop values
+PASS: Bluetooth receiver never forwards received audio
+PASS: Bluetooth remote controls are applied locally, not forwarded
+PASS: One shared capture pipeline feeds independent per-peer queues
+PASS: Peer queue is bounded and stale audio is expired
+PASS: Per-peer adaptive playout uses peer RTT, drops and queue depth
+PASS: Adaptive target no longer depends on Wi-Fi radio merely being enabled
+PASS: Logical group manager supports stable 3+1 to 2+2 migration
+PASS: Group migration is logical and does not reconnect sockets
+PASS: AudioTrack short writes are completed or surfaced as errors
+PASS: Bluetooth receiver jitter buffer is bounded to 12 frames
+PASS: Bluetooth relay method-channel endpoints are removed
+PASS: Flutter relay invite API and QR tile are removed
+PASS: Bluetooth setup describes Host-direct receiver limit
+PASS: Bluetooth invitation MAC, when present, is treated as the direct Host
+PASS: 21 Direct-Only Adaptive Audio V2 source checks.
+PASS Audio and Translation transfer cards navigate directly without Continue
+PASS Host and Receiver roles use the session coordinator
+PASS Audio Host exposes Music, Video and external-app audio sources
+PASS No Audio Share microphone source tile
+PASS Host receiver control sheet remains
+PASS LAN authenticated control propagation remains
+PASS Bluetooth direct per-peer control remains
+PASS Bluetooth Audio Share is direct-only
+PASS Bluetooth supports four Host-direct receivers
+PASS No Bluetooth relay invitation surface remains
+PASS Host gain remains separate from receiver local gain
+PASS Receiver pause/resume and stream reset remain
+PASS Theater placement helper remains removed from Audio Share UI
+PASS Movie lifecycle handling remains
+PASS Host global playback stop remains
+PASS LAN offline connectivity preflight remains
+PASS Translation provider reports missing configuration explicitly
+PASS Installed app label remains Wave
+PASS Bluetooth ready method is dispatched once
+PASS No secret committed in native source
+PASS: 20 V6 static checks (not an APK build or phone test)
+PASS UIUX-001 direct cards; no Continue footer
+PASS UIUX-002 lifecycle resume revalidation
+PASS UIUX-003 conservative UNKNOWN hotspot fallback
+PASS UIUX-004 editable dialer validates pasted numbers
+PASS UIUX-005 receiver Live Translation QR scanner
+PASS UIUX-006 notification cleanup and native-state validation
+PASS UIUX-007 cloud init no longer blocks runApp; frame diagnostics
+PASS UIUX-008 setup Back follows route history
+PASS UIUX-009 caller language belongs to caller; receiver chooses on answer
+PASS: 9 UIUX source checks (static only; not a Flutter build/device test)
+PASS: Build version is 6.3.7+29, +30 or +31
+PASS: Audio Share playback is legacy AudioTrack only
+PASS: Audio Share retains 20 ms 16 kHz PCM frames
+PASS: AudioTrack partial writes are completed and errors surfaced
+PASS: AudioTrack failure clears running state and can recover
+PASS: AudioTrack underruns and buffer metrics are exposed
+PASS: Audio Share queues are bounded to shorter LAN/Bluetooth windows
+PASS: No Oboe or native libopus bridge remains in Android source
+PASS: Legacy Android MediaCodec Opus remains optional with bounded dequeue waits
+PASS: Audio Share defaults to PCM-first compatibility mode
+PASS: Wi-Fi/Hotspot playout has separate lower adaptive floors
+PASS: Bluetooth Mesh is direct-only with four Host listener slots
+PASS: Bluetooth Mesh has no relay forwarding
+PASS: Wi-Fi and Hotspot relay is retained
+PASS: WAVE Calls remain on separate 24 kHz AudioTrack path
+PASS: Translated Calls use 20 ms input/output framing and bounded queue
+PASS: Live Translation gateway emits 40 ms PCM frames
+PASS: Receiver live PCM and local TTS fallback remain
+PASS: Receiver live voice uses reduced adaptive startup and sampled buffer queries
+PASS: Unused Host local_fanout_audio queue copy is removed
+PASS: No native CMake/NDK audio build is configured
+PASS: Media3 PCM conversion is moved to bounded worker and preserves source timestamps
+PASS: Live Translation credit reservations are prefetched off frame boundary
+PASS: Live Translation membership checks run periodically outside the PCM receive loop
+PASS: Live Translation reconnect replay is bounded to recent packets
+PASS: Live Translation receiver queue drops are measured
+PASS: Media3 PCM conversion is moved to bounded worker and preserves frame timestamps
+PASS: WAVE Calls gateway keeps 20 ms output frame constants
+PASS: 28 WAVE 6.3.7 source checks (not a Flutter build or device test)
+PASS: WAVE Audio Share lock
+  protected baseline files: 225
+  translation-owned baseline files: 98
+  approved UI file hashes: 35
+  Protected source and approved UI hashes matched.
+.............................                                            [100%]
+29 passed in 0.40s
+PASS: Unicode fragmentation, ordering, bounds, replay & integrity
+PASS DirectPeerOutbox: priority FIFO, bounds, audio eviction, wakeup and shutdown
+PASS DirectPeerPolicy: join grace, heartbeat, writer stall, bounded audio age, reconnect backoff
+PASS DirectGroupManager: 3+1 admission, stable 2+2 rebalance, removal and rejoin
+PASS per-peer adaptive playout: lower start, RTT floor, congestion response, recovery and bounds
+CallPcmQueuePolicyTest OK
+PASS LAN quality: Wi-Fi/Hotspot floors, congestion response, clean recovery and bounds
+PASS: 16000 Hz / 1 ch -> 50 20ms frames, peak=10000
+PASS: 16000 Hz / 2 ch -> 50 20ms frames, peak=10000
+PASS: 24000 Hz / 1 ch -> 50 20ms frames, peak=9999
+PASS: 24000 Hz / 2 ch -> 50 20ms frames, peak=9999
+PASS: 44100 Hz / 1 ch -> 50 20ms frames, peak=9997
+PASS: 44100 Hz / 2 ch -> 50 20ms frames, peak=9997
+PASS: 48000 Hz / 1 ch -> 50 20ms frames, peak=9999
+PASS: 48000 Hz / 2 ch -> 50 20ms frames, peak=9999
+PASS: invalid PCM format rejected
+PASS: Media3 PCM frames retain source-cadence timestamps
+PASS media tap ownership and asynchronous PCM worker delivery
+Build 31 source checks complete. No Flutter build, deployment or physical-device acceptance is implied.
+PASS: Supabase Edge Function TypeScript syntax transpilation (not Deno type-check/deployment).
+Flutter/Dart SDK: unavailable; Flutter analyze/tests not run.
+Android SDK/Gradle/ADB: unavailable; APK build/install and physical-device acceptance not run.

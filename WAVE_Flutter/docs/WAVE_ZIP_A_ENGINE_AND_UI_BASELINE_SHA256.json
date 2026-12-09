@@ -1,0 +1,38 @@
+{
+  "baseline": "WAVE_6.3.6+18_Theme_Color_Source.zip",
+  "hashes": {
+    "lib/app.dart": "1a408b651daaa6bedbc5cb8796edbb6559f07351d3209038d9607ee5bd2890f5",
+    "android/app/src/main/kotlin/com/x10think/wave/AdaptivePlayoutPolicy.kt": "6363b321de2c61b51b125ca7f23cd83949aae18a598baee69c93b73873060226",
+    "android/app/src/main/kotlin/com/x10think/wave/AudioPipeline.kt": "c82baeb5d3656108bca09a4f9523e83b9d815badc67f92942d5a9a47ec741e13",
+    "android/app/src/main/kotlin/com/x10think/wave/LanEngine.kt": "b941d82c76a271ab4f892bbbe4022c768e200e180e3a6878f7196a2acae74a08",
+    "android/app/src/main/kotlin/com/x10think/wave/LanPlaybackTimeline.kt": "c5b189557e17cc37c4fe019330acea13a02f44dc8e4380e42f465b91bef39c56",
+    "android/app/src/main/kotlin/com/x10think/wave/LanQualityPolicy.kt": "4310390226855afb008c1d95cd7dc1c77299ed22e8342a67d893af0495aa759c",
+    "android/app/src/main/kotlin/com/x10think/wave/LanRuntime.kt": "d31dd679f839e402c2e42fbd78a704d0f79bf6f69dd3bdc87a1f66a31f65ad52",
+    "android/app/src/main/kotlin/com/x10think/wave/LeaderElection.kt": "2143fd091cf8df69c88aabcabd464124e8c3230e2391bf7bf466fa45bb5e775d",
+    "android/app/src/main/kotlin/com/x10think/wave/MainActivity.kt": "853a4dd566f2e88430a24137db5689ce5efaaa7e22ea859d6fcdc48d5bf88adf",
+    "android/app/src/main/kotlin/com/x10think/wave/MediaPcmBridge.kt": "c2eaf49aad3dbd39e5783d27ac11a230605fbfd06a7d7c7121bcec23b65b06ea",
+    "android/app/src/main/kotlin/com/x10think/wave/MeshEngine.kt": "7a47ba7afe16a376010ab1161ebabaea4eac02393760b533f63367344f8dadf1",
+    "android/app/src/main/kotlin/com/x10think/wave/MeshForegroundService.kt": "0f92348cd91523d187df780b9e18229a0dfe8839ef44d78650d26a8cefba45a4",
+    "android/app/src/main/kotlin/com/x10think/wave/MeshProtocol.kt": "22830d4efb64ff0ea76498a576bb9b9d6901c7ae3a5fe4a4b7b59ef60c47e6a0",
+    "android/app/src/main/kotlin/com/x10think/wave/MeshRuntime.kt": "90d9a7c1cab996b6e1c789a355f27ee3cd39e6706d7c8bbfe7e6abf434ce979d",
+    "android/app/src/main/kotlin/com/x10think/wave/OpusFrameCodec.kt": "5917928b76338fe26cc146674095e8c507235d8ceb5bcba5055faec7b8c3dad1",
+    "android/app/src/main/kotlin/com/x10think/wave/RelayLinkPolicy.kt": "692498e6d2fa1a27ac63606862fd4b352f170ffbbc7aca6e308c6bf45effa0fd",
+    "android/app/src/main/kotlin/com/x10think/wave/SecureEnvelope.kt": "baeed8011ea513e77a7030a9d24b4f874fe5efe1ed2bd0fee9879bc45f325eb1",
+    "android/app/src/main/kotlin/com/x10think/wave/StreamEpochPolicy.kt": "467a25a5e5f4443bbfc65007ec23f71dcd23d4b16b70c50e223332de0c490101",
+    "android/app/src/main/kotlin/com/x10think/wave/TranslationCaptionWire.kt": "5774d353a53b96f531328087b26f04c41193fd86a317fb3356b9da07c2c319fb",
+    "android/app/src/main/kotlin/com/x10think/wave/WaveMediaService.kt": "999af4590c847521668ae2e02e5e890ef6454f5c9ef8683636db55416b75e4ff",
+    "lib/core/navigation/main_shell.dart": "ab196d35cc9da3a1f78319736d2538fe8555646ee60b8e8bbb8e9790a60a646b",
+    "lib/core/theme/wave_theme.dart": "2b0fedc7eabcbcf684a37f2ac1e67ca74f21a832a6b51c1fd26b17da0c02573e",
+    "lib/core/ui/wave_background.dart": "e6178581c6affd31c64d9fbb6d46a09674c1aeb3a4d605a8a03d70be5c1f9d73",
+    "lib/core/ui/wave_widgets.dart": "854ff1f02b211c49775da68428d2edfe969606296fc50be30bff284e39921e0f",
+    "lib/features/home/presentation/home_screen.dart": "0275406e97af968720aba73dac9050e31fdee501342af7c63899093180375857",
+    "lib/features/media/presentation/wave_media_screen.dart": "12ebcc2064258bd5cc68360fff6d50d7fc09e69301fa0191b09d7acb1d29f36e",
+    "lib/features/media/presentation/wave_music_presentation.dart": "8a177f242e28d60e9674dbcf6c16b8a57cefb01fb95ffedfeb7fd713b3601c31",
+    "lib/features/media/presentation/wave_video_presentation.dart": "e0c942ab7df8189f64783495f25d7b08893906923752c5489db9b2c193cfcea3"
+  },
+  "intentional_exceptions": [
+    "android/app/src/main/kotlin/com/x10think/wave/AdaptivePlayoutPolicy.kt",
+    "android/app/src/main/kotlin/com/x10think/wave/LanQualityPolicy.kt",
+    "android/app/src/main/kotlin/com/x10think/wave/MainActivity.kt"
+  ]
+}

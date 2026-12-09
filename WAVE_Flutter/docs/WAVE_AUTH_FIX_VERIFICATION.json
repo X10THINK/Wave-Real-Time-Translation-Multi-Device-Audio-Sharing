@@ -1,0 +1,37 @@
+{
+  "baseline": "WAVE_6.3.6_ThemeA_Translation_UX_EngineSafe_MERGED_SOURCE.zip",
+  "change": "Replace missing Supabase error toast/dialog with actual Login / Signup screen for My Account and Live Translate.",
+  "source_config": "Public project URL and sb_publishable_ client key restored from user ZIP A; no private key.",
+  "behavior": "AuthScope always exists; missing-config route still displays login screen but disabled. Audio Share guest flow remains open.",
+  "google_and_email_provider_public_settings_http": "200; Google and Email enabled",
+  "redirect_callback": "com.x10think.wave://login-callback/",
+  "changed_files": [
+    "lib/app.dart",
+    "lib/core/config/wave_supabase.dart",
+    "lib/features/auth/presentation/viewmodels/auth_view_model.dart",
+    "lib/features/auth/presentation/views/login_screen.dart",
+    "lib/features/session_flow/flow_coordinator.dart",
+    "lib/features/settings/presentation/settings_screen.dart",
+    "lib/features/translation/data/config/translation_configuration.dart",
+    "lib/main.dart"
+  ],
+  "added_files": [
+    "docs/WAVE_AUTH_LOGIN_FIX_20261129.md",
+    "lib/core/config/wave_public_auth_defaults.dart",
+    "lib/features/auth/data/repositories/unconfigured_auth_repository.dart"
+  ],
+  "removed_files": [],
+  "verification": {
+    "python_gateway_tests": "113 pass",
+    "dart_syntax_errors": 0,
+    "kotlin_syntax_errors": 0,
+    "protected_engine_ui_changed_files": 0,
+    "zip_crc": "pass"
+  },
+  "not_verified": [
+    "Flutter analyze or APK build (SDK unavailable)",
+    "Actual Android Google sign-in redirect and email magic-link callback",
+    "Supabase redirect URL allowlist dashboard setup",
+    "Real two-phone Live Translation and audio relay"
+  ]
+}
