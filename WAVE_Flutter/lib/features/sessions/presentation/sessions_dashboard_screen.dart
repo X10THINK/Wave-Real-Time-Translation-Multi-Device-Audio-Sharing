@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-
 import '../../../core/theme/wave_theme.dart';
 import '../../../core/ui/wave_widgets.dart';
 import '../../../domain/models/wave_session.dart';
@@ -26,15 +25,16 @@ class _SessionsDashboardScreenState extends State<SessionsDashboardScreen> {
   Widget build(BuildContext context) {
     final state = WaveScope.of(context);
     final all = state.activeSessions;
-    final visible = all
-        .where(
-          (e) =>
-              filter == 0 ||
-              (filter == 1
-                  ? e.role == SessionRole.host
-                  : e.role == SessionRole.receiver),
-        )
-        .toList();
+    final visible =
+        all
+            .where(
+              (e) =>
+                  filter == 0 ||
+                  (filter == 1
+                      ? e.role == SessionRole.host
+                      : e.role == SessionRole.receiver),
+            )
+            .toList();
     return ListView(
       padding: const EdgeInsets.fromLTRB(18, 12, 18, 120),
       children: [
@@ -53,7 +53,8 @@ class _SessionsDashboardScreenState extends State<SessionsDashboardScreen> {
           style: TextStyle(color: WaveColors.muted),
         ),
         const SizedBox(height: 17),
-        Row(
+        WaveCapsulePanel(
+          child: Row(
           children: [
             for (final (index, name) in [
               (0, 'All'),
@@ -73,6 +74,7 @@ class _SessionsDashboardScreenState extends State<SessionsDashboardScreen> {
                 ),
               ),
           ],
+        ),
         ),
         const SizedBox(height: 20),
         const WaveLabel('Ongoing Sessions'),
@@ -97,9 +99,6 @@ class _SessionsDashboardScreenState extends State<SessionsDashboardScreen> {
           icon: Icons.history_rounded,
           onTap: widget.onHistory,
         ),
-        const WaveNote(
-          'Active Android audio streams run in a foreground service. Ending a session closes transport links.',
-        ),
       ],
     );
   }
@@ -121,9 +120,10 @@ class _SessionCard extends StatelessWidget {
         Row(
           children: [
             WaveIconTile(
-              icon: session.feature == WaveFeature.audio
-                  ? Icons.headphones_rounded
-                  : Icons.translate_rounded,
+              icon:
+                  session.feature == WaveFeature.audio
+                      ? Icons.headphones_rounded
+                      : Icons.translate_rounded,
             ),
             const SizedBox(width: 12),
             Expanded(
@@ -150,9 +150,10 @@ class _SessionCard extends StatelessWidget {
             ),
             WaveStatusBadge(
               session.status.label,
-              color: session.status == SessionStatus.reconnecting
-                  ? WaveColors.warning
-                  : WaveColors.success,
+              color:
+                  session.status == SessionStatus.reconnecting
+                      ? WaveColors.warning
+                      : WaveColors.success,
             ),
           ],
         ),

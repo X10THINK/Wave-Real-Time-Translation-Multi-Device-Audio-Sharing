@@ -1,8 +1,5 @@
-import '../../../core/native/wave_native.dart';
 import '../../session_flow/presentation/live_network_widgets.dart';
-
 import 'package:flutter/material.dart';
-
 import '../../../core/theme/wave_theme.dart';
 import '../../../core/ui/wave_widgets.dart';
 import '../../../domain/models/wave_session.dart';
@@ -10,12 +7,10 @@ import '../../../state/wave_scope.dart';
 
 class SessionDetailsScreen extends StatelessWidget {
   final String sessionId;
-  final VoidCallback onResume, onParticipants, onExit;
+  final VoidCallback onExit;
   const SessionDetailsScreen({
     super.key,
     required this.sessionId,
-    required this.onResume,
-    required this.onParticipants,
     required this.onExit,
   });
   @override
@@ -33,9 +28,10 @@ class SessionDetailsScreen extends StatelessWidget {
               Row(
                 children: [
                   WaveIconTile(
-                    icon: s.feature == WaveFeature.audio
-                        ? Icons.headphones
-                        : Icons.translate,
+                    icon:
+                        s.feature == WaveFeature.audio
+                            ? Icons.headphones
+                            : Icons.translate,
                   ),
                   const SizedBox(width: 13),
                   Expanded(
@@ -50,9 +46,10 @@ class SessionDetailsScreen extends StatelessWidget {
                   ),
                   WaveStatusBadge(
                     s.status.label,
-                    color: s.status == SessionStatus.ended
-                        ? WaveColors.muted
-                        : WaveColors.success,
+                    color:
+                        s.status == SessionStatus.ended
+                            ? WaveColors.muted
+                            : WaveColors.success,
                   ),
                 ],
               ),
@@ -61,10 +58,6 @@ class SessionDetailsScreen extends StatelessWidget {
               _row('Role', s.role.label),
               _row('Transfer Method', s.method.label),
               _row('Status', s.status.label),
-              _row(
-                'Connected devices',
-                '${s.isActive ? WaveNative.instance.connected : s.participants}',
-              ),
               _row('Started', _stamp(s.createdAt)),
               if (s.feature == WaveFeature.audio)
                 _row('Audio Source', s.audioSource.label),
@@ -77,29 +70,13 @@ class SessionDetailsScreen extends StatelessWidget {
         ),
         const SizedBox(height: 17),
         if (s.isActive)
-          WaveOptionTile(
-            title: 'Participants',
-            subtitle: 'People and join requests',
-            icon: Icons.group_rounded,
-            onTap: onParticipants,
-          ),
-        if (s.isActive) ...[
-          WavePrimaryButton(
-            title: 'Resume Session',
-            icon: Icons.play_arrow_rounded,
-            onPressed: onResume,
-          ),
-          const SizedBox(height: 12),
           WavePrimaryButton(
             title: s.role == SessionRole.host ? 'End Session' : 'Leave Session',
             destructive: true,
+            icon: Icons.stop_circle_rounded,
             onPressed: onExit,
           ),
-        ],
         const SizedBox(height: 13),
-        const WaveNote(
-          'Connection state is reported by Android native transport. Live Translation API is not configured in this build.',
-        ),
       ],
     );
   }
@@ -144,9 +121,6 @@ class ParticipantsScreen extends StatelessWidget {
       children: [
         const LiveNetworkPanel(showApproval: true),
         const SizedBox(height: 13),
-        const WaveNote(
-          'Join Approval requests are actionable in Wi-Fi/Hotspot mode; Bluetooth pairs are authorized through Android pairing and room-code checks.',
-        ),
       ],
     );
   }
@@ -161,6 +135,8 @@ class SessionHistoryScreen extends StatelessWidget {
     return WavePage(
       title: 'Session History',
       subtitle: 'Previously ended sessions',
+      showMainTabs: true,
+      mainTabIndex: 2,
       children: [
         if (past.isEmpty)
           const WaveEmptyState(
@@ -172,14 +148,12 @@ class SessionHistoryScreen extends StatelessWidget {
           WaveOptionTile(
             title: item.name,
             subtitle: '${item.feature.label} • ${item.role.label} • ${item.id}',
-            icon: item.feature == WaveFeature.audio
-                ? Icons.headphones_rounded
-                : Icons.translate_rounded,
+            icon:
+                item.feature == WaveFeature.audio
+                    ? Icons.headphones_rounded
+                    : Icons.translate_rounded,
             onTap: () => onDetails(item),
           ),
-        const WaveNote(
-          'Your most recent 100 sessions are stored only on this device.',
-        ),
       ],
     );
   }
