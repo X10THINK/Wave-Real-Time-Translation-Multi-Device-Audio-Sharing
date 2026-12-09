@@ -41,4 +41,23 @@ fun main() {
     bad.accept(ByteBuffer.allocate(960))
     check(results.isEmpty() && bad.rejectedFormats.get()==1L)
     println("PASS: invalid PCM format rejected")
+
+    val timed = mutableListOf<Long>()
+    val timedBridge = MediaPcmBridge(
+        timedOutput = { _, capturedNs -> timed.add(capturedNs) },
+        output = {},
+    )
+    timedBridge.configure(48_000, 2, 2)
+    val timedInput = ByteBuffer.allocate(4_800 * 2 * 2).order(ByteOrder.LITTLE_ENDIAN)
+    repeat(4_800) { i ->
+        val sample = (sin(2 * Math.PI * 440 * i / 48_000) * 10_000).toInt().toShort()
+        timedInput.putShort(sample).putShort(sample)
+    }
+    timedInput.flip()
+    timedBridge.accept(timedInput, 1_000_000_000L)
+    check(timed.size == 5) { "Expected five 20ms frames, got ${timed.size}" }
+    check(timed.zipWithNext().all { (a, b) -> b - a == 20_000_000L }) {
+        "Media3 PCM frames must retain a 20ms source timeline: $timed"
+    }
+    println("PASS: Media3 PCM frames retain source-cadence timestamps")
 }
