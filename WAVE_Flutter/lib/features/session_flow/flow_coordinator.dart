@@ -1,18 +1,19 @@
 import 'dart:math';
-
+import '../../features/auth/presentation/state/auth_scope.dart';
+import '../../features/auth/presentation/views/login_screen.dart' as cloud_auth;
+import '../../features/auth/presentation/viewmodels/auth_view_model.dart';
+import '../../features/auth/data/repositories/unconfigured_auth_repository.dart';
 import '../../core/native/wave_native.dart';
 import '../media/presentation/wave_media_screen.dart';
 import 'presentation/live_network_widgets.dart';
-
 import 'package:flutter/material.dart';
-
 import '../../core/theme/wave_theme.dart';
 import '../../core/ui/wave_widgets.dart';
 import '../../domain/models/wave_session.dart';
 import '../../state/wave_scope.dart';
 import '../audio/presentation/audio_live_screens.dart';
 import '../sessions/presentation/session_management_screens.dart';
-import '../translation/presentation/translation_screens.dart';
+import '../translation_chat/presentation/views/translation_chat_home.dart';
 import 'presentation/setup_screens.dart';
 
 /// Audio Share V3.1: method → automatic capability check → role → create/join.
@@ -20,14 +21,57 @@ import 'presentation/setup_screens.dart';
 /// No extra Network Setup page or pre-Lobby source selection.
 abstract final class WaveFlow {
   static Future<T?> _push<T>(BuildContext context, Widget screen) =>
-      Navigator.of(context)
-          .push<T>(MaterialPageRoute<T>(builder: (_) => screen));
+      Navigator.of(
+        context,
+      ).push<T>(MaterialPageRoute<T>(builder: (_) => screen));
+
+  static Future<bool> _requireTranslationLogin(BuildContext context) async {
+    final scope = AuthScope.maybeOf(context);
+    final auth = scope?.notifier;
+    if (auth?.hasFullAccount == true) return true;
+    if (auth == null) {
+      // Defensive fallback: Login UI remains accessible but sign-in stays
+      // disabled until a real auth provider is initialized.
+      final fallback = AuthViewModel(const UnconfiguredAuthRepository());
+      try {
+        await Navigator.of(context).push<void>(MaterialPageRoute<void>(
+          builder: (loginContext) => cloud_auth.WaveLoginScreen(
+            viewModel: fallback,
+            forTranslation: true,
+            onAuthenticated: () {
+              if (loginContext.mounted) Navigator.of(loginContext).pop();
+            },
+          ),
+        ));
+      } finally {
+        fallback.dispose();
+      }
+      return false;
+    }
+    await Navigator.of(context).push<void>(MaterialPageRoute<void>(
+      builder: (loginContext) => cloud_auth.WaveLoginScreen(
+        viewModel: auth,
+        forTranslation: true,
+        onAuthenticated: () {
+          if (loginContext.mounted) Navigator.of(loginContext).pop();
+        },
+      ),
+    ));
+    // Do not authorize Guest or a cancelled/failed login.
+    return context.mounted && auth.hasFullAccount;
+  }
+
 
   static void fromHome(
     BuildContext context,
     WaveFeature feature, {
     required VoidCallback onExisting,
   }) {
+    if (feature == WaveFeature.translation) {
+      // Existing active Translation must not bypass sign-in on Home re-entry.
+      _resumeOrStartTranslation(context, onExisting: onExisting);
+      return;
+    }
     final active = WaveScope.of(context).activeFor(feature);
     if (active != null) {
       onExisting();
@@ -36,48 +80,61 @@ abstract final class WaveFlow {
     start(context, feature);
   }
 
+  static Future<void> _resumeOrStartTranslation(
+    BuildContext context, {required VoidCallback onExisting}
+  ) async {
+    if (!await _requireTranslationLogin(context) || !context.mounted) return;
+    final active = WaveScope.of(context).activeFor(WaveFeature.translation);
+    if (active != null) {
+      onExisting();
+    } else {
+      await start(context, WaveFeature.translation);
+    }
+  }
+
   static void chooseFeature(BuildContext context) {
     showModalBottomSheet<void>(
       context: context,
       showDragHandle: true,
       backgroundColor: const Color(0xFFEAFEFF),
-      builder: (sheetContext) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Text(
-                'Choose a Feature',
-                style: TextStyle(
-                  fontSize: 20,
-                  color: WaveColors.ink,
-                  fontWeight: FontWeight.w900,
-                ),
+      builder:
+          (sheetContext) => SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.all(20),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Text(
+                    'Choose a Feature',
+                    style: TextStyle(
+                      fontSize: 20,
+                      color: WaveColors.ink,
+                      fontWeight: FontWeight.w900,
+                    ),
+                  ),
+                  const SizedBox(height: 20),
+                  WaveOptionTile(
+                    title: 'Audio Share',
+                    subtitle: 'Music, movies and supported app audio',
+                    icon: Icons.headphones_rounded,
+                    onTap: () {
+                      Navigator.pop(sheetContext);
+                      start(context, WaveFeature.audio);
+                    },
+                  ),
+                  WaveOptionTile(
+                    title: 'Live Translate',
+                    subtitle: 'Tamil ↔ English · Gateway required',
+                    icon: Icons.translate_rounded,
+                    onTap: () {
+                      Navigator.pop(sheetContext);
+                      start(context, WaveFeature.translation);
+                    },
+                  ),
+                ],
               ),
-              const SizedBox(height: 20),
-              WaveOptionTile(
-                title: 'Audio Share',
-                subtitle: 'Music, movies and supported app audio',
-                icon: Icons.headphones_rounded,
-                onTap: () {
-                  Navigator.pop(sheetContext);
-                  start(context, WaveFeature.audio);
-                },
-              ),
-              WaveOptionTile(
-                title: 'Live Translate',
-                subtitle: 'Tamil ↔ English · Gateway required',
-                icon: Icons.translate_rounded,
-                onTap: () {
-                  Navigator.pop(sheetContext);
-                  start(context, WaveFeature.translation);
-                },
-              ),
-            ],
+            ),
           ),
-        ),
-      ),
     );
   }
 
@@ -122,6 +179,9 @@ abstract final class WaveFlow {
     WaveTrack? selectedTrack,
     bool forceNew = false,
   }) async {
+    if (feature == WaveFeature.translation &&
+        !await _requireTranslationLogin(context)) return;
+    if (!context.mounted) return;
     try {
       await WaveNative.instance.refresh();
       if (!context.mounted) return;
@@ -142,7 +202,8 @@ abstract final class WaveFlow {
         final replace = await confirmWaveAction(
           context,
           title: 'Another WAVE session is running',
-          message: 'You can only run one native WAVE room at a time. Stop the current room to start a new one?',
+          message:
+              'You can only run one native WAVE room at a time. Stop the current room to start a new one?',
           confirmLabel: 'Stop & Start New',
         );
         if (!replace || !context.mounted) return;
@@ -205,27 +266,28 @@ abstract final class WaveFlow {
         if (!enabled) {
           await showDialog<void>(
             context: context,
-            builder: (dialogContext) => AlertDialog(
-              title: const Text('Turn on Bluetooth'),
-              content: const Text(
-                'Enable Bluetooth in Android Settings, then return to WAVE.',
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.pop(dialogContext),
-                  child: const Text('Not now'),
+            builder:
+                (dialogContext) => AlertDialog(
+                  title: const Text('Turn on Bluetooth'),
+                  content: const Text(
+                    'Enable Bluetooth in Android Settings, then return to WAVE.',
+                  ),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(dialogContext),
+                      child: const Text('Not now'),
+                    ),
+                    TextButton(
+                      onPressed: () {
+                        Navigator.pop(dialogContext);
+                        WaveNative.instance.openNetworkSettings(
+                          TransferMethod.bluetooth,
+                        );
+                      },
+                      child: const Text('Open Settings'),
+                    ),
+                  ],
                 ),
-                TextButton(
-                  onPressed: () {
-                    Navigator.pop(dialogContext);
-                    WaveNative.instance.openNetworkSettings(
-                      TransferMethod.bluetooth,
-                    );
-                  },
-                  child: const Text('Open Settings'),
-                ),
-              ],
-            ),
           );
           return;
         }
@@ -245,7 +307,16 @@ abstract final class WaveFlow {
         method: draft.method!,
         onSelected: (role) {
           draft.role = role;
-          if (role == SessionRole.host) {
+          if (draft.feature == WaveFeature.translation) {
+            _push<void>(
+              context,
+              TranslationChatHome(
+                initialMethod: draft.method,
+                initialRole: role,
+                selectionLocked: true,
+              ),
+            );
+          } else if (role == SessionRole.host) {
             _create(context, draft);
           } else {
             _join(context, draft);
@@ -279,15 +350,16 @@ abstract final class WaveFlow {
           draft.roomCode = code;
           await _activateReceiver(context, draft);
         },
-        onQr: () => _push<void>(
-          context,
-          QrScannerScreen(
-            onManualCode: (code) async {
-              draft.roomCode = code;
-              await _activateReceiver(context, draft);
-            },
-          ),
-        ),
+        onQr:
+            () => _push<void>(
+              context,
+              QrScannerScreen(
+                onManualCode: (code) async {
+                  draft.roomCode = code;
+                  await _activateReceiver(context, draft);
+                },
+              ),
+            ),
       ),
     );
   }
@@ -298,11 +370,12 @@ abstract final class WaveFlow {
     Object error,
   ) async {
     if (!context.mounted) return;
-    final message = error.toString().contains('permission')
-        ? 'Allow the requested permission in Android Settings, then try again.'
-        : error.toString().contains('invite')
-        ? 'Check the complete invitation with the host and try again.'
-        : 'Could not connect. Check that the host is running and both devices use the selected network, then retry.';
+    final message =
+        error.toString().contains('permission')
+            ? 'Allow the requested permission in Android Settings, then try again.'
+            : error.toString().contains('invite')
+            ? 'Check the complete invitation with the host and try again.'
+            : 'Could not connect. Check that the host is running and both devices use the selected network, then retry.';
     final networkIssue = RegExp(
       r'(Wi-Fi|hotspot|Bluetooth|network|permission|connect)',
       caseSensitive: false,
@@ -313,24 +386,25 @@ abstract final class WaveFlow {
     }
     await showDialog<void>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: Text('${draft.method?.label ?? 'Network'} needs attention'),
-        content: Text(message),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('Cancel'),
+      builder:
+          (dialogContext) => AlertDialog(
+            title: Text('${draft.method?.label ?? 'Network'} needs attention'),
+            content: Text(message),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext),
+                child: const Text('Cancel'),
+              ),
+              TextButton(
+                onPressed: () {
+                  Navigator.pop(dialogContext);
+                  if (draft.method != null)
+                    WaveNative.instance.openNetworkSettings(draft.method!);
+                },
+                child: const Text('Open Settings'),
+              ),
+            ],
           ),
-          TextButton(
-            onPressed: () {
-              Navigator.pop(dialogContext);
-              if (draft.method != null)
-                WaveNative.instance.openNetworkSettings(draft.method!);
-            },
-            child: const Text('Open Settings'),
-          ),
-        ],
-      ),
     );
   }
 
@@ -338,14 +412,17 @@ abstract final class WaveFlow {
     BuildContext context,
     SessionDraft draft,
   ) async {
-    final code = 'WAVE${1000 + Random.secure().nextInt(9000)}';
+    const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    final random = Random.secure();
+    final code = List.generate(6, (_) => alphabet[random.nextInt(alphabet.length)]).join();
     try {
       if (!await _ensureNativeAvailable(context)) return;
       if (!context.mounted) return;
       await WaveNative.instance.start(draft: draft, code: code);
       if (!context.mounted) return;
-      final session = WaveScope.of(context)
-          .createSession(draft, roomCode: code);
+      final session = WaveScope.of(
+        context,
+      ).createSession(draft, roomCode: code);
       _openLobby(context, session);
     } catch (e) {
       if (context.mounted) await _showNetworkProblem(context, draft, e);
@@ -378,6 +455,9 @@ abstract final class WaveFlow {
     final parts = invitation[0].split('@');
     final code = parts.first.toUpperCase();
     final hostIp = parts.length > 1 ? parts[1].trim() : null;
+    final bluetoothHostAddress = hostIp != null &&
+            RegExp(r'^(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$').hasMatch(hostIp)
+        ? hostIp : null;
     if (!RegExp(r'^[A-Z0-9-]{4,12}$').hasMatch(code)) {
       waveToast(context, 'Enter a valid WAVE room code');
       return;
@@ -388,8 +468,27 @@ abstract final class WaveFlow {
       if (!context.mounted) return;
       await WaveNative.instance.start(draft: draft, code: code);
       try {
-        if (draft.method != TransferMethod.bluetooth)
+        if (draft.method != TransferMethod.bluetooth) {
           await WaveNative.instance.join(hostIp: hostIp);
+        } else if (bluetoothHostAddress != null) {
+          // A Host QR may include a Bluetooth MAC for direct Host selection.
+          // Android still requires the device to be paired/accessible.
+          await WaveNative.instance.connectBluetooth(bluetoothHostAddress);
+        } else {
+          // QR carries the authenticated room secret but may omit the host MAC.
+          // Never guess among multiple paired phones. Auto-connect only when
+          // there is exactly one verified paired Bluetooth candidate.
+          final peers = await WaveNative.instance.pairedBluetoothDevices();
+          final candidates = peers
+              .map((peer) => peer['address'] ?? '')
+              .where((address) =>
+                  RegExp(r'^(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$')
+                      .hasMatch(address))
+              .toSet();
+          if (candidates.length == 1) {
+            await WaveNative.instance.connectBluetooth(candidates.single);
+          }
+        }
       } catch (_) {
         await WaveNative.instance
             .stop(); // Leave no orphaned receiver service after failure.
@@ -400,9 +499,10 @@ abstract final class WaveFlow {
         context,
         WaitingForNativeConnection(
           bluetooth: draft.method == TransferMethod.bluetooth,
-          onRetry: draft.method == TransferMethod.bluetooth
-              ? null
-              : () => WaveNative.instance.join(hostIp: hostIp),
+          onRetry:
+              draft.method == TransferMethod.bluetooth
+                  ? null
+                  : () => WaveNative.instance.join(hostIp: hostIp),
           onReady: () {
             _finishReceiver(context, draft);
           },
@@ -440,6 +540,21 @@ abstract final class WaveFlow {
   }
 
   static void resume(BuildContext context, WaveSession session) {
+    if (session.feature == WaveFeature.translation) {
+      _resumeTranslationAfterLogin(context, session);
+      return;
+    }
+    _resumeUnchecked(context, session);
+  }
+
+  static Future<void> _resumeTranslationAfterLogin(
+    BuildContext context, WaveSession session,
+  ) async {
+    if (!await _requireTranslationLogin(context) || !context.mounted) return;
+    _resumeUnchecked(context, session);
+  }
+
+  static void _resumeUnchecked(BuildContext context, WaveSession session) {
     final s = WaveScope.of(context).getSession(session.id);
     if (s == null) return;
     if (!s.isActive) {
@@ -477,11 +592,10 @@ abstract final class WaveFlow {
     } else {
       _room(
         context,
-        LiveTranslationHostScreen(
-          sessionId: s.id,
-          onEnd: () => _exit(context, s),
-          onParticipants: () => participants(context, s),
-          onDetails: () => details(context, s),
+        TranslationChatHome(
+          initialMethod: s.method,
+          initialRole: s.role,
+          selectionLocked: true,
         ),
       );
     }
@@ -502,14 +616,10 @@ abstract final class WaveFlow {
     } else {
       _room(
         context,
-        LiveTranslationReceiverScreen(
-          sessionId: s.id,
-          onLeave: () => _exit(context, s),
-          onDetails: () => details(context, s),
-          onSpeak: () => _push<void>(
-            context,
-            AuthorizedSpeakerScreen(onStop: () => Navigator.pop(context)),
-          ),
+        TranslationChatHome(
+          initialMethod: s.method,
+          initialRole: s.role,
+          selectionLocked: true,
         ),
       );
     }
@@ -520,8 +630,6 @@ abstract final class WaveFlow {
       context,
       SessionDetailsScreen(
         sessionId: s.id,
-        onResume: () => resume(context, s),
-        onParticipants: () => participants(context, s),
         onExit: () => _exit(context, s),
       ),
     );
@@ -537,12 +645,13 @@ abstract final class WaveFlow {
       isScrollControlled: true,
       showDragHandle: true,
       backgroundColor: const Color(0xFFEAFEFF),
-      builder: (_) => SafeArea(
-        child: FractionallySizedBox(
-          heightFactor: .80,
-          child: ParticipantControlsSheet(sessionId: s.id),
-        ),
-      ),
+      builder:
+          (_) => SafeArea(
+            child: FractionallySizedBox(
+              heightFactor: .80,
+              child: ParticipantControlsSheet(sessionId: s.id),
+            ),
+          ),
     );
   }
 
