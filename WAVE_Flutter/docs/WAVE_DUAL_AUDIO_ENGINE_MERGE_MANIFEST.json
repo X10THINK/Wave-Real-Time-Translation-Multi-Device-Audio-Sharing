@@ -1,0 +1,122 @@
+{
+  "schema_version": 1,
+  "title": "WAVE 6.3.7+21 dual Audio Share + WAVE Calls merge with Bluetooth Direct-Only Adaptive Audio V2",
+  "created_date": "2026-12-03",
+  "source_archives": {
+    "new_ui_calls_base": {
+      "name": "WAVE_6.3.7+21_Combined_UIUX_01-15_and_Calling_Latency_Fix_2026-12-02(1).zip",
+      "sha256": "3739d8e1076a2b37f22e55b7e20a2d85770c128aa32f388344871cfeb623b4a8"
+    },
+    "audio_share_donor": {
+      "name": "Audio share worked.zip",
+      "sha256": "57157bde05d9444122746624856c47366fbf3fb406cb07e7c7d4b83f59fc349b"
+    }
+  },
+  "merge_policy": {
+    "base": "New WAVE 6.3.7+21 source archive",
+    "audio_share_restoration": "V3 approved evolution of the restored direct-only Audio Share core: Oboe output prototype with AudioTrack fallback, native libopus 1.6.1 with MediaCodec/PCM fallback, per-peer Opus PLC, and lower adaptive Bluetooth playout target. The original donor baseline is retained as the source lineage; the V3 hashes below are the approved new baseline.",
+    "call_preservation": "Preserve the WAVE Calls engine implementation byte-for-byte from the newer WAVE 6.3.7+21 archive; two Kotlin documentation comments were clarified to describe the separated Audio Share/Call playback paths accurately.",
+    "separation": "Audio Share AudioPipeline uses its donor playback implementation; WAVE Calls uses its independent CallTranslatedAudioPlayer and Pcm16AudioTrackIO helper."
+  },
+  "restored_audio_share_files": {
+    "WAVE_Flutter/android/app/src/main/kotlin/com/x10think/wave/AudioPipeline.kt": "9ccc854c7256adcaabf355d542efb692b1911e62d78e3f0c8d3bd103a65a46b5",
+    "WAVE_Flutter/android/app/src/main/kotlin/com/x10think/wave/LanEngine.kt": "13141f0fa8040ae1807fa31baccffe7ea572ed54a79990118e1eab63e5d551d7",
+    "WAVE_Flutter/android/app/src/main/kotlin/com/x10think/wave/MeshEngine.kt": "f50f44b53a4928d663785af342b11008c665c423aea502be664041d9fdcc3664"
+  },
+  "preserved_call_files": {
+    "WAVE_Flutter/android/app/src/main/kotlin/com/x10think/wave/MainActivity.kt": "8f78d06f1a615d5f8fa04cc9b5cbe4ea43f27f8dc80bd3c45f6472c1b200bdf5",
+    "WAVE_Flutter/android/app/src/main/kotlin/com/x10think/wave/CallPcmQueuePolicy.kt": "a8b877556acefb85a0a208a3fb0364d78ea86d6b5440126e22f5f4e4a78fa32b",
+    "WAVE_Flutter/android/app/src/main/kotlin/com/x10think/wave/WaveCallNotifications.kt": "7db6f197f4268ed2cce8f655b9ba35d43a7d7a8110a42e0cfd7c84165010522c",
+    "WAVE_Flutter/lib/core/native/wave_native.dart": "ea083f711a07512c6252630c15a0318626a5d7190864b84e8ba464d16cb789e7",
+    "WAVE_Flutter/lib/core/navigation/main_shell.dart": "f5680046f97c449bf5355491b08ffb1b0703255fd5e58c7ec53408ce6b06ebad",
+    "WAVE_Flutter/lib/features/wave_call/call_pcm_buffer.dart": "6118622d9cb0a40edf9ee159786de847794478cee4fc73d0885eff132f6e93f4",
+    "WAVE_Flutter/lib/features/wave_call/call_translated_audio_output.dart": "f6bcc270d4cd265f15b655da955c3cf92c4546166b066dddcc85edbe1c0ce118",
+    "WAVE_Flutter/lib/features/wave_call/wave_call_api.dart": "653121fc50dc4a0d1fe28a8aafe0cb7638043110888e07d193132099e66f1d8c",
+    "WAVE_Flutter/lib/features/wave_call/wave_call_incoming_monitor.dart": "09475bd6dfc600669c8b4860b7990c17c4abd50de2053952bc1fbca0a1fd573f",
+    "WAVE_Flutter/lib/features/wave_call/wave_call_media.dart": "31d0c29551aad5fed84f1fd866c0e3644fce1051e65ce23e10d8eb389da4a629",
+    "WAVE_Flutter/lib/features/wave_call/wave_call_pages.dart": "19d9011c96e5022297361f5f9fe38a0cefc07c158816968143e778eb8eb8d47b",
+    "WAVE_Flutter/lib/features/wave_call/wave_call_translated_media.dart": "d1b28bac12e4df837bef3709693ed9b8c07cfc1225f9fe834c0597a7484a0083",
+    "WAVE_Flutter/lib/features/wave_call/wave_call_ui.dart": "cadbfddb5bc2ebca0f0e3317e6725948ff1e687cd0e4a1e8cac2d41ff2252b7b",
+    "wave-calling-gateway/.env.example": "d99ebf331a7e34dd2826b314238c76c10a3809f8455dde1503a0efa824936b35",
+    "wave-calling-gateway/README.md": "571e1f498c3c5d5071b24d42ec7a8038ee34e4b3cd9b60b6394fbc4da565feb3",
+    "wave-calling-gateway/RUN_CALL_GATEWAY_TESTS.bat": "f8777d882157869f38ba6910d2869376d244877546d33b98323a21c3190b3f34",
+    "wave-calling-gateway/RUN_CALL_GATEWAY_TESTS.sh": "4e1d66cd472aa8a4c3d4522efde1ba25a13db786eec44fd5b40cfa2f1b8018ff",
+    "wave-calling-gateway/gateway/__init__.py": "7dba412a9c992a30945470308b7c91d9563c683f59c0510d1638b64fc6163b96",
+    "wave-calling-gateway/gateway/audio_pacing.py": "a2fcb8256f85b3514fd0d3cc55fb5bdd1569cff2d1ef185e0cdb9ac023fa1a0b",
+    "wave-calling-gateway/gateway/call_translate_app.py": "78cacf0ba71c773b7c138514d4396f4f9f38681817255a444b756eac33a01497",
+    "wave-calling-gateway/gateway/config_check.py": "c99c1283220396d5ba6395dfdff823ec87d74b2e57fdec1541d8f5e76baf075b",
+    "wave-calling-gateway/gateway/gemini_live_s2s.py": "a450e4ae0006988ff0c55c930f98b9c54acb531777b6db746fbcd1281196407c",
+    "wave-calling-gateway/gateway/protocol.py": "d9cca2553a4fb616392dd79b9a6e76a5bb38fda9ce1296bc1c879519ba5e2075",
+    "wave-calling-gateway/gateway/provider_factory.py": "84caba6f7158a1def1a88a213a241d15596b80dd7ab9119c10188c4e9d66cdc6",
+    "wave-calling-gateway/gateway/requirements.txt": "749d83596a9c1f47dd69c4f325cb43094f3e43d58379d09ed6c56dd9be2e0283",
+    "wave-calling-gateway/gateway/streaming_provider.py": "4e7fa1dc686157d0dff38fa00f8206009f43bdf83888602857640dffd3066590",
+    "wave-calling-gateway/gateway/test_audio_pacing.py": "1d9ac24b97d99e7ef83a21a333eb166383d802576ec01fe3db0e8541e9249269",
+    "wave-calling-gateway/gateway/test_call_translate_app.py": "e6c8eec295dfbf410d49aea34423e407bb75027fe24b8c0d03c4633e96fc8de4",
+    "wave-calling-gateway/gateway/test_gemini_live_s2s.py": "48cc6b2582a06c3843a83d50cc5168e5035d2d30007276024d8bf6499b5b0231",
+    "wave-calling-gateway/pyproject.toml": "3dd9e3e601e4935b4d87e599083339b1aa1a2124f64cb05fe0df782aa5da8e3f",
+    "wave-calling-gateway/requirements.txt": "6b12a708cff4f7f0b374ba3853092ac72e29f3f8b8ac71c17d92fa6b836c4fe6",
+    "wave-calling-gateway/start_call_gateway.ps1": "644d9d24f74f024aff9d43420e198d378d86741b995196cedc1b2a2ff5176fcf",
+    "wave-calling-gateway/start_call_gateway.sh": "55beeb82e75516e8f88c0f97c02fd991593dd3c3495987b6909f50646148e1d3",
+    "WAVE_Flutter/test/wave_call_aqua_ui_test.dart": "2b86588508bdc7dfe174feb6f9d62518116882ca256db1c863336b8b9f75a6d9",
+    "WAVE_Flutter/test/wave_call_numbers_test.dart": "d03e0a950e54dc98d87a9e2584e3207fe52c022e047017a1737f628ad4df33d9",
+    "WAVE_Flutter/test/wave_call_pcm_buffer_test.dart": "5fc86bf90df0c2154216ccf290372709fb32149b9d286bb036545ccc50a685e4"
+  },
+  "retained_new_audio_support_files": {
+    "WAVE_Flutter/android/app/build.gradle.kts": "7d8523c88f2d51b236e18029dbd038e1ae2facf9d0ab0fe30f68233325380c65",
+    "WAVE_Flutter/android/app/src/main/cpp/CMakeLists.txt": "cdfd30c28982ab410b018da84c24531dc73cd1e5e18c21c40dd3c17ed480a1ca",
+    "WAVE_Flutter/android/app/src/main/cpp/wave_audio_native.cpp": "a31a7488e9bb4d2a653fc1a06509bb2ffa2753ac468e586b40e2ff56baecc502",
+    "WAVE_Flutter/android/app/src/main/kotlin/com/x10think/wave/NativeAudioBridge.kt": "22b8e5c45d832af6675a0a431197d6f21cb13a2524faa9df54aec473120f5df0",
+    "WAVE_Flutter/android/app/src/main/kotlin/com/x10think/wave/OpusFrameCodec.kt": "2311b3240ed2d0f943f6b08196e063c718aa4d2e8b3160728464213d6a226668",
+    "WAVE_Flutter/android/app/src/main/kotlin/com/x10think/wave/AdaptivePlayoutPolicy.kt": "575d162134750ca188714b58baac5802c33d43c308d636e85eb20f024dc5d4d7",
+    "WAVE_Flutter/tools/AdaptivePlayoutPolicyTest.kt": "d9e7b529620a932b656124e7a6cad96a5e81b3dddb14db0005f137ad4186c298",
+    "WAVE_Flutter/docs/WAVE_TRANSLATION_AUDIO_V3_IMPLEMENTATION_20261203.md": "0cb480c17da083b6eba0a42201fc0984edcceb8a06e9ed6ffef624463435e2ff",
+    "WAVE_Flutter/lib/features/translation/domain/services/caption_speech_accumulator.dart": "faf1c9dcf6ffee7eb9edaa5a06a347612d68b13ffd3bbb74520c4391eca5e5a8",
+    "WAVE_Flutter/test/translation_caption_speech_accumulator_test.dart": "7095774446cfbf491beaf8fe6446ca2c6a16391f0d9a809bda7ab42c1ea55a13",
+    "WAVE_Flutter/tools/verify_translation_audio_v3.py": "1d8d06bd03653026f9308a5401d3a8ac3e02105a92593339ddb71be8373dc318",
+    "WAVE_Flutter/android/app/src/main/cpp/wave_audio_native_stub.cpp": "9eb8fb85a47d3febeb158fc5b89ef5c5b701420aecfa4c4cf4d7cfd2f34dde22"
+  },
+  "verification": {
+    "audio_share_donor_hashes_match": true,
+    "call_source_hashes_match_new_archive": "36/36 implementation and bridge files passed; two docstring-only clarifications are separately hash-verified.",
+    "flutter_android_build": "not run; Flutter/Dart SDK and Android SDK unavailable in this environment",
+    "physical_device_tests": "not run; requires supported Android phones",
+    "restored_audio_share_file_hash_checks": "3/3 passed",
+    "preserved_call_file_hash_checks": "36/36 preserved source hashes pass",
+    "dual_engine_source_assertions": "6/6 passed",
+    "translation_gateway_pytest": "127 passed",
+    "standalone_call_gateway_pytest": "10 passed (included in translation_gateway suite)",
+    "ui_ux_acceptance_checks": "passed",
+    "general_static_source_audit": "13 passed",
+    "kotlin_translation_caption_wire_test": "passed",
+    "kotlin_call_pcm_queue_policy_test": "passed",
+    "audio_share_hard_lock": "passed: 227 protected, 98 translation-editable, 15 approved UI",
+    "flutter_analyze_and_flutter_tests": "not run; Flutter/Dart SDK unavailable",
+    "android_gradle_build_and_apk": "not run; Android SDK/NDK/CMake unavailable",
+    "gateway_deployment": "not performed",
+    "call_docstring_adjustments": "2/2 final source hashes passed.",
+    "call_docstring_hash_checks": "2/2 pass",
+    "sha256_file_checks_total": "41/41 passed (3 restored Audio Share + 36 preserved Call + 2 docstring clarifications)",
+    "audio_share_donor_hashes_match_before_v3": true,
+    "audio_share_v3_core_hash_checks": "3/3 hashes updated and verified by dual-engine source audit"
+  },
+  "call_docstring_adjustments": {
+    "WAVE_Flutter/android/app/src/main/kotlin/com/x10think/wave/CallTranslatedAudioPlayer.kt": "4bf4234d7016c7921cc94d2a6a359ef80c5c9b51316703e41c00c85e67bd4fdb",
+    "WAVE_Flutter/android/app/src/main/kotlin/com/x10think/wave/Pcm16AudioTrackIO.kt": "97599efb66c0958372d1041f16d57b67d249a76adec0b07c42d505abb9c53904"
+  },
+  "direct_only_v2_changes": [
+    "Bluetooth receiver-to-receiver admission and packet forwarding removed",
+    "Four direct Host-to-Receiver RFCOMM links retained",
+    "Logical Group A/B 3+1 to 2+2 stable auto-rebalance added",
+    "Per-peer adaptive playout, bounded queues and AudioTrack write recovery added",
+    "WAVE Calls dedicated engine and PCM helper preserved"
+  ],
+  "v3_implementation": {
+    "date": "2026-12-03",
+    "version": "6.3.7+22",
+    "source_modified": true,
+    "calls_core_preserved": true,
+    "flutter_android_build": "not run; Flutter/Dart and Android SDK/NDK/CMake unavailable in implementation environment",
+    "physical_device_latency_tests": "not run",
+    "translation_voice": "receiver-local Android TTS enabled by default for incoming captions; Host local TTS remains muted during microphone capture"
+  }
+}

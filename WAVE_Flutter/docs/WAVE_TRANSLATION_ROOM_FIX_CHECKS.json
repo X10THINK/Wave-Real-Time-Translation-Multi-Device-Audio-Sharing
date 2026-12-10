@@ -1,0 +1,31 @@
+{
+  "baseline": "WAVE_6.3.6_ThemeA_Translation_UX_LOGIN_AUTH_FIXED_Source.zip",
+  "changes": [
+    "Restore public WSS /v1/room-live gateway endpoint from original user donor ZIP as fallback",
+    "Preserve --dart-define URL override precedence",
+    "Fix 24px mobile dropdown overflow with isExpanded and ellipsis",
+    "Report missing gateway URL as an actionable reason instead of generic StateError",
+    "Remove unused _localFanout to avoid Flutter analyzer warning",
+    "Add 2 Dart regression tests for room configuration and diagnostics"
+  ],
+  "server_probes": [
+    "GET /health/live 200",
+    "GET /health/ready 200 provider configured",
+    "wss://.../v1/room-live WebSocket handshake successful"
+  ],
+  "verified": {
+    "Python_gateway_unit_tests": "113 passed",
+    "Dart_Kotlin_grammar_parse_errors": 0,
+    "ZIP_crc": true
+  },
+  "not_verified": [
+    "flutter analyze and flutter test on Windows, remote SDK unavailable",
+    "Authenticated room create/join and real Gemini translation",
+    "Bluetooth / Wi-Fi native device behavior"
+  ],
+  "changed_files": [
+    "lib/features/translation_broadcast/group_media_controller.dart",
+    "lib/features/translation_chat/presentation/views/translation_chat_home.dart",
+    "test/translation_chat_room_diagnostics_test.dart"
+  ]
+}

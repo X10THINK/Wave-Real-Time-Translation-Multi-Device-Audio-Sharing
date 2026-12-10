@@ -1,0 +1,15 @@
+<resources>
+    <style name="LaunchTheme" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowBackground">@color/wave_splash_background</item>
+        <item name="android:windowSplashScreenBackground">@color/wave_splash_background</item>
+        <!-- Android 12+ requires a system launch splash; transparent icon makes it blend into WAVE's single Flutter splash. -->
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/wave_splash_transparent</item>
+        <item name="android:windowSplashScreenIconBackgroundColor">@color/wave_splash_background</item>
+        <item name="android:windowSplashScreenAnimationDuration">0</item>
+    </style>
+    <style name="NormalTheme" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowBackground">@color/wave_splash_background</item>
+    </style>
+</resources>
