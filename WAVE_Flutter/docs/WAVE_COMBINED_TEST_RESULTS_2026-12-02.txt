@@ -1,0 +1,38 @@
+WAVE 6.3.7+21 COMBINED SOURCE TEST RESULTS — 2026-12-02
+
+Bundled translation/call gateway suite:
+  127 passed
+
+Kotlin pure-JVM translated-call queue policy test:
+  CallPcmQueuePolicyTest OK
+
+WAVE UI/UX source acceptance audit (CHANGE 01–15):
+  PASS
+
+General WAVE source audit:
+  13 static checks PASS
+
+Standalone wave-calling-gateway test suite:
+  28 targeted tests PASS (call setup, audio pacing and Gemini session tests)
+
+Python syntax validation:
+  Changed gateway modules compile successfully.
+
+Android XML validation:
+  AndroidManifest.xml and values/styles.xml and values-v31/styles.xml parse successfully.
+
+Flutter / Dart / Android app build:
+  NOT RUN — Flutter/Dart SDK and Android SDK are unavailable in this execution environment.
+
+Physical two-phone latency test:
+  NOT RUN — no test phones available. Real runtime latency, actual speaker timestamp, queue peaks and device underrun counts remain unmeasured.
+
+APK build:
+  NOT PERFORMED — requires separate approval.
+
+Gateway deploy:
+  NOT PERFORMED — requires separate approval.
+
+Known approved-change blockers:
+  CHANGE 06: No real video upload pipeline/byte progress callback exists in the source; no fake percentage was added.
+  CHANGE 13: Process-dead incoming-call delivery requires Firebase/FCM project config and a trusted backend sender. Force-stop cannot be bypassed by the app.

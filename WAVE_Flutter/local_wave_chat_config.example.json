@@ -1,0 +1,5 @@
+{
+  "WAVE_AI_PROVIDER": "gateway",
+  "WAVE_SUPABASE_URL": "https://YOUR-PROJECT.supabase.co",
+  "WAVE_SUPABASE_PUBLISHABLE_KEY": "sb_publishable_REPLACE_ME"
+}

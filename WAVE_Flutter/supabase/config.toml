@@ -1,0 +1,7 @@
+project_id = "wave-translation"
+
+[functions.wave-health]
+verify_jwt = false
+
+[functions.openai-realtime-token]
+verify_jwt = false

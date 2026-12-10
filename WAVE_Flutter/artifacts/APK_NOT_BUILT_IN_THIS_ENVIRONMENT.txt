@@ -1,0 +1,14 @@
+WAVE 6.3.7+31 FINAL SOURCE CANDIDATE — APK STATUS
+
+No APK is included in this source-only package.
+
+The supplied Build 30 source-only ZIP did not contain an APK binary. This packaging environment has no Flutter/Dart SDK, Android SDK, Gradle executable or ADB device. Therefore Build 31 was not compiled or installed here. No placeholder APK is included.
+
+After deployment configuration and source review:
+1. Run WAVE_Flutter/RUN_WAVE_BUILD31_FINAL_CHECKS.bat on Windows or WAVE_Flutter/RUN_WAVE_BUILD31_FINAL_CHECKS.sh on Linux/macOS.
+2. Verify artifacts/WAVE_6.3.7+31-debug.apk exists and inspect the build logs.
+3. Record the APK SHA-256 and install the same candidate APK on the physical-device test phones.
+4. Complete the supplied transport, route-change, receiver-isolation, translated-call and movie lip-sync acceptance matrix.
+5. Only after acceptance, package the exact source plus APK plus issue-by-issue report as the release candidate.
+
+This is a Build 31 source candidate, not a completed APK or physically accepted release.
