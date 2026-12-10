@@ -1,0 +1,12 @@
+# Build 32 source hashes require byte-preserving Git checkouts.
+WAVE_Flutter/** -text
+wave-calling-gateway/** -text
+BUILD*_SOURCE_CHECKS.log -text
+CODEX_*.md -text
+FINAL_PACKAGE_VERIFICATION_*.md -text
+README_BUILD*.md -text
+README_COMBINED_SOURCE.md -text
+README_FINAL_CODEX_HANDOFF.md -text
+RUN_WAVE_* -text
+WAVE_* -text
+SHA256SUMS.txt -text

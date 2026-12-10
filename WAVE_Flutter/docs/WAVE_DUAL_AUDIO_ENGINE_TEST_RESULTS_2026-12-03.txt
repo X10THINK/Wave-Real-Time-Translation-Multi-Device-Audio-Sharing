@@ -1,0 +1,30 @@
+WAVE 6.3.7+21 DUAL AUDIO ENGINE MERGE — TEST RESULTS
+Date: 2026-12-03
+
+Audio Share donor file SHA-256 checks: 3/3 PASS
+WAVE Calls implementation/bridge/Dart/gateway SHA-256 checks: 36/36 PASS
+Call helper/player documentation-only hash checks: 2/2 PASS
+Dual-engine separation/source assertions: 6/6 PASS
+
+WAVE translation/gateway pytest suite: 127 passed
+Standalone translated-call gateway pytest suite: 28 passed
+Approved UI/UX source acceptance checks (CHANGE 01–15): PASS
+General WAVE static source audit: 13 checks PASS
+Kotlin TranslationCaptionWireTest: PASS
+Kotlin CallPcmQueuePolicyTest: PASS
+WAVE Audio Share source hard-lock: PASS
+  228 protected non-translation files
+  98 translation-editable files
+  15 approved UI files
+
+Flutter analyze / Flutter tests: NOT RUN (Flutter/Dart SDK unavailable)
+Android Gradle/Kotlin application compilation: NOT RUN (Android SDK/toolchain unavailable)
+APK generation: NOT RUN
+Physical-device Audio Share and two-phone WAVE Calls tests: NOT RUN
+Live Gemini/provider verification: NOT RUN
+Gateway deployment: NOT RUN
+Release signing/publishing: NOT RUN
+
+Known blockers retained from the supplied source:
+- CHANGE 06: real video upload/transfer progress callback is not implemented.
+- CHANGE 13: process-dead incoming-call delivery requires Firebase/FCM configuration and a trusted backend sender. Android force-stop cannot be bypassed.

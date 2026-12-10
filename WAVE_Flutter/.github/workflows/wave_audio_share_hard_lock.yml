@@ -1,0 +1,11 @@
+name: WAVE Audio Share Hard Lock
+on:
+  push:
+  pull_request:
+jobs:
+  locked-source-verification:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: SHA-256 lock check
+        run: python3 tools/verify_audio_share_hard_lock.py

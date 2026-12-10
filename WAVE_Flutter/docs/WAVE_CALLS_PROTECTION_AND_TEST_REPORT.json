@@ -1,0 +1,33 @@
+{
+  "base": "WAVE_6.3.6_Translation_Chat_Room_Setup_Overflow_FIXED_SOURCE.zip",
+  "feature": "WAVE-to-WAVE calling using unique 12 digit account numbers and WebRTC encrypted voice",
+  "modified_existing_files": [
+    "lib/core/navigation/main_shell.dart",
+    "lib/features/home/presentation/home_screen.dart"
+  ],
+  "new_files": [
+    "docs/WAVE_CALLS_12_DIGIT_ENCRYPTED_MVP_README.md",
+    "lib/features/wave_call/wave_call_api.dart",
+    "lib/features/wave_call/wave_call_incoming_monitor.dart",
+    "lib/features/wave_call/wave_call_media.dart",
+    "lib/features/wave_call/wave_call_pages.dart",
+    "supabase/migrations/20261130071337_wave_secure_number_calls.sql",
+    "test/wave_call_numbers_test.dart"
+  ],
+  "removed_existing_files": [],
+  "protected_files_byte_identical": 156,
+  "native_kotlin_files_byte_identical": 19,
+  "tests": {
+    "python_translation_gateway": "113 passed",
+    "Dart/Kotlin_grammar_parse_errors": 0,
+    "SQL_parse_statements": 37
+  },
+  "limitations": [
+    "Flutter analyze/test and APK build not possible in this worker",
+    "Live Supabase migration not deployed",
+    "Two-Android-device encrypted call not validated",
+    "No background incoming notifications; app must be open",
+    "TURN configuration required for some mobile networks",
+    "WebRTC encryption is DTLS-SRTP; independent E2EE identity verification not added"
+  ]
+}

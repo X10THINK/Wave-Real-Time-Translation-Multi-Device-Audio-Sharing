@@ -1,0 +1,31 @@
+{
+  "changed_original_files": [
+    "lib/core/navigation/main_shell.dart",
+    "lib/core/theme/wave_theme.dart",
+    "lib/core/ui/wave_widgets.dart",
+    "lib/features/audio/presentation/audio_dashboard_screen.dart",
+    "lib/features/home/presentation/home_screen.dart",
+    "lib/features/intro/presentation/intro_screens.dart",
+    "lib/features/media/presentation/wave_media_screen.dart",
+    "lib/features/session_flow/presentation/live_network_widgets.dart",
+    "lib/features/session_flow/presentation/setup_screens.dart",
+    "lib/features/sessions/presentation/session_management_screens.dart",
+    "lib/features/sessions/presentation/sessions_dashboard_screen.dart",
+    "lib/features/settings/presentation/settings_screen.dart"
+  ],
+  "added_files": [
+    "UI_SOURCE_AUDIT.json",
+    "WAVE_LOCKED_UI_IMPLEMENTATION.md",
+    "lib/core/navigation/wave_tab_intent.dart",
+    "lib/core/theme/wave_design.dart",
+    "lib/core/theme/wave_legacy_onboarding_theme.dart",
+    "lib/core/ui/wave_legacy_onboarding_widgets.dart",
+    "test/approved_wave_ui_nav_test.dart"
+  ],
+  "original_files_missing": [],
+  "bottom_nav_exact": true,
+  "protected_file_count": 63,
+  "protected_unchanged": true,
+  "delimiter_issues": [],
+  "flutter_sdk_available": false
+}
